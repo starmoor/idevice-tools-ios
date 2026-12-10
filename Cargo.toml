@@ -1,0 +1,42 @@
+[package]
+name = "apple-tools"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Apple device management library (C ABI) and CLI for jailbroken iOS"
+
+[lib]
+name = "appletools"
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "apple-tools"
+path = "src/bin/apple-tools.rs"
+
+[dependencies]
+idevice = { version = "0.1.68", default-features = false, features = [
+    "ring",
+    "usbmuxd",
+    "pair",
+    "diagnostics_relay",
+    "afc",
+    "house_arrest",
+    "installation_proxy",
+    "misagent",
+    "syslog_relay",
+    "crashreportcopymobile",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+plist = "1.8"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

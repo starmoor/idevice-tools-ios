@@ -1,0 +1,7 @@
+build/
+dist/
+target/
+.DS_Store
+AGENTS.md
+*.o
+*.deb
