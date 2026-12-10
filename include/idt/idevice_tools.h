@@ -1,0 +1,130 @@
+#ifndef IDT_IDEVICE_TOOLS_H
+#define IDT_IDEVICE_TOOLS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    IDT_OK = 0,
+    IDT_ERR_INVALID_ARG = -1,
+    IDT_ERR_NO_DEVICE = -2,
+    IDT_ERR_USBMUXD = -3,
+    IDT_ERR_PAIRING = -4,
+    IDT_ERR_SERVICE = -5,
+    IDT_ERR_IO = -6,
+    IDT_ERR_INTERNAL = -7,
+} idt_err_t;
+
+typedef enum {
+    IDT_POWER_RESTART = 0,
+    IDT_POWER_SHUTDOWN = 1,
+    IDT_POWER_SLEEP = 2,
+    IDT_POWER_RECOVERY = 3,
+} idt_power_action_t;
+
+typedef enum {
+    IDT_WALLPAPER_HOME = 0,
+    IDT_WALLPAPER_LOCK = 1,
+} idt_wallpaper_kind_t;
+
+/* Return false from callback to stop streaming early. */
+typedef bool (*idt_syslog_cb)(const char *line, void *userdata);
+
+/* Library version string (static, do not free). */
+const char *idt_version(void);
+
+/* Free any heap string returned via out_json or out_err. */
+void idt_string_free(char *s);
+
+/* Device discovery & pairing (udid == NULL selects first USB device). */
+idt_err_t idt_list_devices_json(char **out_json, char **out_err);
+idt_err_t idt_pair(const char *udid, char **out_err);
+idt_err_t idt_unpair(const char *udid, char **out_err);
+
+/* Device inspection, battery health, disk usage, lockdown & diagnostics. */
+idt_err_t idt_inspect_json(const char *udid, char **out_json, char **out_err);
+idt_err_t idt_battery_json(const char *udid, char **out_json, char **out_err);
+idt_err_t idt_lockdown_get_json(const char *udid, const char *domain,
+                                const char *key, char **out_json,
+                                char **out_err);
+idt_err_t idt_set_device_name(const char *udid, const char *new_name,
+                              char **out_err);
+/* keys_csv is a comma-separated list of MobileGestalt keys. */
+idt_err_t idt_diag_mobilegestalt_json(const char *udid, const char *keys_csv,
+                                      char **out_json, char **out_err);
+idt_err_t idt_diag_ioregistry_json(const char *udid, const char *plane,
+                                   const char *name, const char *entry_class,
+                                   char **out_json, char **out_err);
+
+/* File system (AFC when app_bundle_id == NULL, House Arrest otherwise). */
+idt_err_t idt_fs_stat_json(const char *udid, const char *app_bundle_id,
+                           const char *remote_path, char **out_json,
+                           char **out_err);
+idt_err_t idt_fs_ls_json(const char *udid, const char *app_bundle_id,
+                         const char *remote_path, char **out_json,
+                         char **out_err);
+idt_err_t idt_fs_pull(const char *udid, const char *app_bundle_id,
+                      const char *remote_path, const char *local_path,
+                      char **out_err);
+idt_err_t idt_fs_push(const char *udid, const char *app_bundle_id,
+                      const char *local_path, const char *remote_path,
+                      char **out_err);
+idt_err_t idt_fs_mkdir(const char *udid, const char *app_bundle_id,
+                       const char *remote_path, char **out_err);
+idt_err_t idt_fs_rename(const char *udid, const char *app_bundle_id,
+                        const char *src_path, const char *dst_path,
+                        char **out_err);
+idt_err_t idt_fs_rm(const char *udid, const char *app_bundle_id,
+                    const char *remote_path, bool recursive, char **out_err);
+
+/* Application & provisioning profile management. */
+idt_err_t idt_app_list_json(const char *udid, const char *app_type,
+                            char **out_json, char **out_err);
+idt_err_t idt_app_install(const char *udid, const char *local_ipa_path,
+                          char **out_err);
+idt_err_t idt_app_uninstall(const char *udid, const char *bundle_id,
+                            char **out_err);
+idt_err_t idt_profiles_json(const char *udid, char **out_json, char **out_err);
+idt_err_t idt_profile_install(const char *udid, const char *local_profile_path,
+                              char **out_err);
+idt_err_t idt_profile_remove(const char *udid, const char *profile_uuid,
+                             char **out_err);
+
+/* Crash reports (CrashReportCopyMobile + crashreportmover). */
+idt_err_t idt_crash_flush(const char *udid, char **out_err);
+idt_err_t idt_crash_ls_json(const char *udid, const char *dir_path,
+                            char **out_json, char **out_err);
+idt_err_t idt_crash_pull(const char *udid, const char *remote_path,
+                         const char *local_path, char **out_err);
+idt_err_t idt_crash_rm(const char *udid, const char *remote_path,
+                       bool recursive, char **out_err);
+
+/* SpringBoard services (app icons, wallpapers, orientation, icon layout). */
+idt_err_t idt_sb_icon_png(const char *udid, const char *bundle_id,
+                          const char *local_png_path, char **out_err);
+idt_err_t idt_sb_wallpaper_png(const char *udid, idt_wallpaper_kind_t kind,
+                               const char *local_png_path, char **out_err);
+idt_err_t idt_sb_orientation_json(const char *udid, char **out_json,
+                                  char **out_err);
+idt_err_t idt_sb_icon_state_json(const char *udid, char **out_json,
+                                 char **out_err);
+
+/* Power & recovery actions. */
+idt_err_t idt_power_action(const char *udid, idt_power_action_t action,
+                           char **out_err);
+
+/* Live syslog streaming (max_lines == 0 streams until callback returns false). */
+idt_err_t idt_syslog_stream(const char *udid, const char *filter,
+                            size_t max_lines, idt_syslog_cb cb, void *userdata,
+                            char **out_err);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* IDT_IDEVICE_TOOLS_H */

@@ -4,9 +4,9 @@ use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice
 use idevice::IdeviceService;
 use serde::Serialize;
 
-use crate::error::{AptError, AptResult};
+use crate::error::{IdtError, IdtResult};
 
-pub const APT_LABEL: &str = "com.starmoor.apple-tools";
+pub const IDT_LABEL: &str = "com.starmoor.idevice-tools";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceSummary {
@@ -57,21 +57,21 @@ fn discover_usbmuxd_addr() -> UsbmuxdAddr {
     UsbmuxdAddr::default()
 }
 
-pub async fn connect_usbmuxd() -> AptResult<(UsbmuxdConnection, UsbmuxdAddr)> {
+pub async fn connect_usbmuxd() -> IdtResult<(UsbmuxdConnection, UsbmuxdAddr)> {
     let addr = discover_usbmuxd_addr();
     let conn = addr
         .connect(0)
         .await
-        .map_err(|e| AptError::Usbmuxd(format!("{e} (is usbmuxd running?)")))?;
+        .map_err(|e| IdtError::Usbmuxd(format!("{e} (is usbmuxd running?)")))?;
     Ok((conn, addr))
 }
 
-pub async fn resolve_device(udid: Option<&str>) -> AptResult<(UsbmuxdDevice, UsbmuxdAddr)> {
+pub async fn resolve_device(udid: Option<&str>) -> IdtResult<(UsbmuxdDevice, UsbmuxdAddr)> {
     let (mut mux, addr) = connect_usbmuxd().await?;
     let devices = mux
         .get_devices()
         .await
-        .map_err(|e| AptError::Usbmuxd(e.to_string()))?;
+        .map_err(|e| IdtError::Usbmuxd(e.to_string()))?;
 
     let dev = if let Some(want) = udid {
         let matching: Vec<UsbmuxdDevice> = devices
@@ -83,7 +83,7 @@ pub async fn resolve_device(udid: Option<&str>) -> AptResult<(UsbmuxdDevice, Usb
             .find(|d| matches!(d.connection_type, Connection::Usb))
             .cloned();
         usb.or_else(|| matching.into_iter().next())
-            .ok_or(AptError::NoDevice)?
+            .ok_or(IdtError::NoDevice)?
     } else {
         // Prefer USB-attached devices first.
         let usb = devices
@@ -91,25 +91,25 @@ pub async fn resolve_device(udid: Option<&str>) -> AptResult<(UsbmuxdDevice, Usb
             .find(|d| matches!(d.connection_type, Connection::Usb))
             .cloned();
         usb.or_else(|| devices.into_iter().next())
-            .ok_or(AptError::NoDevice)?
+            .ok_or(IdtError::NoDevice)?
     };
 
     Ok((dev, addr))
 }
 
-pub async fn provider_for(udid: Option<&str>) -> AptResult<(UsbmuxdProvider, String)> {
+pub async fn provider_for(udid: Option<&str>) -> IdtResult<(UsbmuxdProvider, String)> {
     let (dev, addr) = resolve_device(udid).await?;
     let udid_str = dev.udid.clone();
-    let provider = dev.to_provider(addr, APT_LABEL);
+    let provider = dev.to_provider(addr, IDT_LABEL);
     Ok((provider, udid_str))
 }
 
-pub async fn list_devices() -> AptResult<Vec<DeviceSummary>> {
+pub async fn list_devices() -> IdtResult<Vec<DeviceSummary>> {
     let (mut mux, addr) = connect_usbmuxd().await?;
     let devices = mux
         .get_devices()
         .await
-        .map_err(|e| AptError::Usbmuxd(e.to_string()))?;
+        .map_err(|e| IdtError::Usbmuxd(e.to_string()))?;
 
     let mut out = Vec::with_capacity(devices.len());
     for dev in devices {
@@ -127,7 +127,7 @@ pub async fn list_devices() -> AptResult<Vec<DeviceSummary>> {
             product_version: None,
         };
 
-        let provider = dev.to_provider(addr.clone(), APT_LABEL);
+        let provider = dev.to_provider(addr.clone(), IDT_LABEL);
         if let Ok(mut lc) = LockdownClient::connect(&provider).await {
             if let Ok(v) = lc.get_value(Some("DeviceName"), None).await {
                 summary.name = v.as_string().map(str::to_string);
@@ -144,7 +144,7 @@ pub async fn list_devices() -> AptResult<Vec<DeviceSummary>> {
     Ok(out)
 }
 
-pub async fn pair_device(udid: Option<&str>) -> AptResult<String> {
+pub async fn pair_device(udid: Option<&str>) -> IdtResult<String> {
     let (dev, addr) = resolve_device(udid).await?;
     let udid_str = dev.udid.clone();
 
@@ -152,40 +152,40 @@ pub async fn pair_device(udid: Option<&str>) -> AptResult<String> {
     let buid = mux
         .get_buid()
         .await
-        .map_err(|e| AptError::Usbmuxd(e.to_string()))?;
+        .map_err(|e| IdtError::Usbmuxd(e.to_string()))?;
     let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
 
-    let provider = dev.to_provider(addr, APT_LABEL);
+    let provider = dev.to_provider(addr, IDT_LABEL);
     let mut lc = LockdownClient::connect(&provider).await?;
     let pairing = lc
-        .pair(host_id, buid, Some(APT_LABEL))
+        .pair(host_id, buid, Some(IDT_LABEL))
         .await
-        .map_err(|e| AptError::Pairing(e.to_string()))?;
+        .map_err(|e| IdtError::Pairing(e.to_string()))?;
 
     let plist_bytes = pairing
         .serialize()
-        .map_err(|e| AptError::Pairing(e.to_string()))?;
+        .map_err(|e| IdtError::Pairing(e.to_string()))?;
     mux.save_pair_record(&udid_str, plist_bytes)
         .await
-        .map_err(|e| AptError::Usbmuxd(e.to_string()))?;
+        .map_err(|e| IdtError::Usbmuxd(e.to_string()))?;
 
     Ok(udid_str)
 }
 
-pub async fn unpair_device(udid: Option<&str>) -> AptResult<String> {
+pub async fn unpair_device(udid: Option<&str>) -> IdtResult<String> {
     let (dev, addr) = resolve_device(udid).await?;
     let udid_str = dev.udid.clone();
 
     let (mut mux, _) = connect_usbmuxd().await?;
     if let Ok(pf) = mux.get_pair_record(&udid_str).await {
-        let provider = dev.to_provider(addr, APT_LABEL);
+        let provider = dev.to_provider(addr, IDT_LABEL);
         if let Ok(mut lc) = LockdownClient::connect(&provider).await {
             let _ = lc.unpair(pf.host_id).await;
         }
     }
     mux.delete_pair_record(&udid_str)
         .await
-        .map_err(|e| AptError::Usbmuxd(e.to_string()))?;
+        .map_err(|e| IdtError::Usbmuxd(e.to_string()))?;
 
     Ok(udid_str)
 }

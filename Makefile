@@ -1,4 +1,4 @@
-# apple-tools-ios — Apple device management library (C ABI) & CLI for jailbroken iOS
+# idevice-tools-ios — iOS/iPadOS device management library (C ABI) & CLI for jailbroken iOS
 #
 # Defaults to Theos iPhoneOS16.5 SDK. Override via:
 #   make SDK=/path/to/iPhoneOS.sdk
@@ -15,8 +15,8 @@ export CFLAGS_aarch64_apple_ios := -arch arm64 -isysroot $(SDK) -miphoneos-versi
 export CARGO_TARGET_AARCH64_APPLE_IOS_LINKER := /usr/bin/clang
 export CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS := -C link-arg=-arch -C link-arg=arm64 -C link-arg=-isysroot -C link-arg=$(SDK) -C link-arg=-miphoneos-version-min=$(IOS_MIN)
 
-BIN_OUT := target/$(TARGET)/release/apple-tools
-LIB_OUT := target/$(TARGET)/release/libappletools.a
+BIN_OUT := target/$(TARGET)/release/idevice-tools
+LIB_OUT := target/$(TARGET)/release/libidevicetools.a
 
 .PHONY: all clean deb-rootless deb-roothide deb
 

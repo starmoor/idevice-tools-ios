@@ -3,7 +3,7 @@ use idevice::lockdown::LockdownClient;
 use idevice::IdeviceService;
 
 use crate::conn::provider_for;
-use crate::error::AptResult;
+use crate::error::IdtResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerAction {
@@ -13,7 +13,7 @@ pub enum PowerAction {
     Recovery,
 }
 
-pub async fn run_power_action(udid: Option<&str>, action: PowerAction) -> AptResult<()> {
+pub async fn run_power_action(udid: Option<&str>, action: PowerAction) -> IdtResult<()> {
     let (provider, _) = provider_for(udid).await?;
     match action {
         PowerAction::Recovery => {

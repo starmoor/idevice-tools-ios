@@ -8,7 +8,7 @@ use std::path::Path;
 use tokio::io::AsyncReadExt;
 
 use crate::conn::provider_for;
-use crate::error::{AptError, AptResult};
+use crate::error::{IdtError, IdtResult};
 
 const IPA_CHUNK_BYTES: usize = 256 * 1024;
 
@@ -37,7 +37,7 @@ pub struct ProfileInfo {
     pub expiration_date: String,
 }
 
-pub async fn app_list(udid: Option<&str>, app_type: Option<&str>) -> AptResult<Vec<AppInfo>> {
+pub async fn app_list(udid: Option<&str>, app_type: Option<&str>) -> IdtResult<Vec<AppInfo>> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = InstallationProxyClient::connect(&provider).await?;
     let apps = client.get_apps(app_type, None).await?;
@@ -85,12 +85,12 @@ pub async fn app_list(udid: Option<&str>, app_type: Option<&str>) -> AptResult<V
     Ok(out)
 }
 
-pub async fn app_install(udid: Option<&str>, local_ipa_path: &str) -> AptResult<()> {
+pub async fn app_install(udid: Option<&str>, local_ipa_path: &str) -> IdtResult<()> {
     let path = Path::new(local_ipa_path);
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or_else(|| AptError::InvalidArg("invalid IPA path".into()))?;
+        .ok_or_else(|| IdtError::InvalidArg("invalid IPA path".into()))?;
     let mut file = tokio::fs::File::open(path).await?;
 
     let (provider, _) = provider_for(udid).await?;
@@ -119,7 +119,7 @@ pub async fn app_install(udid: Option<&str>, local_ipa_path: &str) -> AptResult<
     Ok(())
 }
 
-pub async fn app_uninstall(udid: Option<&str>, bundle_id: &str) -> AptResult<()> {
+pub async fn app_uninstall(udid: Option<&str>, bundle_id: &str) -> IdtResult<()> {
     let (provider, _) = provider_for(udid).await?;
     let mut inst = InstallationProxyClient::connect(&provider).await?;
     inst.uninstall(bundle_id, None).await?;
@@ -139,7 +139,7 @@ pub(crate) fn extract_xml_plist(der: &[u8]) -> Option<plist::Dictionary> {
         .and_then(|v| v.into_dictionary())
 }
 
-pub async fn list_profiles(udid: Option<&str>) -> AptResult<Vec<ProfileInfo>> {
+pub async fn list_profiles(udid: Option<&str>) -> IdtResult<Vec<ProfileInfo>> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = MisagentClient::connect(&provider).await?;
     let raw_profiles = client.copy_all().await?;
@@ -169,7 +169,7 @@ pub async fn list_profiles(udid: Option<&str>) -> AptResult<Vec<ProfileInfo>> {
     Ok(out)
 }
 
-pub async fn install_profile(udid: Option<&str>, local_profile_path: &str) -> AptResult<()> {
+pub async fn install_profile(udid: Option<&str>, local_profile_path: &str) -> IdtResult<()> {
     let data = tokio::fs::read(local_profile_path).await?;
     let (provider, _) = provider_for(udid).await?;
     let mut client = MisagentClient::connect(&provider).await?;
@@ -177,7 +177,7 @@ pub async fn install_profile(udid: Option<&str>, local_profile_path: &str) -> Ap
     Ok(())
 }
 
-pub async fn remove_profile(udid: Option<&str>, profile_uuid: &str) -> AptResult<()> {
+pub async fn remove_profile(udid: Option<&str>, profile_uuid: &str) -> IdtResult<()> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = MisagentClient::connect(&provider).await?;
     client.remove(profile_uuid).await?;

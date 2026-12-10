@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
 use crate::conn::provider_for;
-use crate::error::{AptError, AptResult};
+use crate::error::{IdtError, IdtResult};
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct BatteryReport {
@@ -221,7 +221,7 @@ async fn read_battery_with_provider(
     rep
 }
 
-pub async fn battery_report(udid: Option<&str>) -> AptResult<BatteryReport> {
+pub async fn battery_report(udid: Option<&str>) -> IdtResult<BatteryReport> {
     let (provider, _) = provider_for(udid).await?;
     let mut lc = LockdownClient::connect(&provider).await?;
     if let Ok(pf) = provider.get_pairing_file().await {
@@ -230,7 +230,7 @@ pub async fn battery_report(udid: Option<&str>) -> AptResult<BatteryReport> {
     Ok(read_battery_with_provider(&provider, &mut lc).await)
 }
 
-pub async fn inspect_device(udid: Option<&str>) -> AptResult<InspectReport> {
+pub async fn inspect_device(udid: Option<&str>) -> IdtResult<InspectReport> {
     let (provider, udid_str) = provider_for(udid).await?;
     let mut lc = LockdownClient::connect(&provider).await?;
 
@@ -315,7 +315,7 @@ pub async fn lockdown_get(
     udid: Option<&str>,
     domain: Option<&str>,
     key: Option<&str>,
-) -> AptResult<JsonValue> {
+) -> IdtResult<JsonValue> {
     let (provider, _) = provider_for(udid).await?;
     let mut lc = LockdownClient::connect(&provider).await?;
     if let Ok(pf) = provider.get_pairing_file().await {
@@ -326,20 +326,20 @@ pub async fn lockdown_get(
 }
 
 /// Rename the connected device via lockdown `DeviceName`.
-pub async fn set_device_name(udid: Option<&str>, new_name: &str) -> AptResult<()> {
+pub async fn set_device_name(udid: Option<&str>, new_name: &str) -> IdtResult<()> {
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
-        return Err(AptError::InvalidArg("device name cannot be empty".into()));
+        return Err(IdtError::InvalidArg("device name cannot be empty".into()));
     }
     let (provider, _) = provider_for(udid).await?;
     let mut lc = LockdownClient::connect(&provider).await?;
     let pf = provider
         .get_pairing_file()
         .await
-        .map_err(|e| AptError::Pairing(e.to_string()))?;
+        .map_err(|e| IdtError::Pairing(e.to_string()))?;
     lc.start_session(&pf)
         .await
-        .map_err(|e| AptError::Pairing(e.to_string()))?;
+        .map_err(|e| IdtError::Pairing(e.to_string()))?;
     lc.set_value("DeviceName", Value::String(trimmed.to_string()), None)
         .await?;
     Ok(())
@@ -349,9 +349,9 @@ pub async fn set_device_name(udid: Option<&str>, new_name: &str) -> AptResult<()
 pub async fn diag_mobilegestalt(
     udid: Option<&str>,
     keys: Vec<String>,
-) -> AptResult<JsonValue> {
+) -> IdtResult<JsonValue> {
     if keys.is_empty() {
-        return Err(AptError::InvalidArg(
+        return Err(IdtError::InvalidArg(
             "at least one MobileGestalt key is required".into(),
         ));
     }
@@ -371,7 +371,7 @@ pub async fn diag_ioregistry(
     plane: Option<&str>,
     name: Option<&str>,
     class: Option<&str>,
-) -> AptResult<JsonValue> {
+) -> IdtResult<JsonValue> {
     let (provider, _) = provider_for(udid).await?;
     let mut diag = DiagnosticsRelayClient::connect(&provider).await?;
     let res = diag.ioregistry(plane, name, class).await?;

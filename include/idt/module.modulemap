@@ -1,0 +1,4 @@
+module IDeviceTools {
+    header "idevice_tools.h"
+    export *
+}

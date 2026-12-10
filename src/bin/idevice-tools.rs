@@ -1,23 +1,23 @@
-use appletools::app::{
+use idevicetools::app::{
     app_install, app_list, app_uninstall, install_profile, list_profiles, remove_profile,
 };
-use appletools::conn::{list_devices, pair_device, unpair_device};
-use appletools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
-use appletools::forward::forward_port;
-use appletools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rename, fs_rm, fs_stat, FsScope};
-use appletools::inspect::{
+use idevicetools::conn::{list_devices, pair_device, unpair_device};
+use idevicetools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
+use idevicetools::forward::forward_port;
+use idevicetools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rename, fs_rm, fs_stat, FsScope};
+use idevicetools::inspect::{
     battery_report, diag_ioregistry, diag_mobilegestalt, inspect_device, lockdown_get,
     set_device_name,
 };
-use appletools::power::{run_power_action, PowerAction};
-use appletools::springboard::{
+use idevicetools::power::{run_power_action, PowerAction};
+use idevicetools::springboard::{
     get_icon_state, get_orientation, save_app_icon_png, save_wallpaper_png, WallpaperKind,
 };
-use appletools::syslog::stream_syslog;
+use idevicetools::syslog::stream_syslog;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "apple-tools", version, about = "Apple device management CLI for jailbroken iOS")]
+#[command(name = "idevice-tools", version, about = "iOS/iPadOS device management CLI for jailbroken iOS")]
 struct Cli {
     /// Target device UDID (defaults to first USB device)
     #[arg(short = 'u', long, global = true)]
@@ -550,7 +550,7 @@ async fn main() {
     .await;
 
     if let Err(e) = res {
-        eprintln!("apple-tools: {e}");
+        eprintln!("idevice-tools: {e}");
         std::process::exit(1);
     }
 }

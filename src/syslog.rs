@@ -2,14 +2,14 @@ use idevice::syslog_relay::SyslogRelayClient;
 use idevice::IdeviceService;
 
 use crate::conn::provider_for;
-use crate::error::AptResult;
+use crate::error::IdtResult;
 
 pub async fn stream_syslog<F>(
     udid: Option<&str>,
     filter: Option<&str>,
     max_lines: usize,
     mut on_line: F,
-) -> AptResult<usize>
+) -> IdtResult<usize>
 where
     F: FnMut(&str) -> bool,
 {

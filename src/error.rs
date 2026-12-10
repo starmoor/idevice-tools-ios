@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum AptError {
+pub enum IdtError {
     #[error("invalid argument: {0}")]
     InvalidArg(String),
     #[error("no Apple device found over USB")]
@@ -20,29 +20,29 @@ pub enum AptError {
     Internal(String),
 }
 
-impl AptError {
+impl IdtError {
     pub fn code(&self) -> i32 {
         match self {
-            AptError::InvalidArg(_) => -1,
-            AptError::NoDevice => -2,
-            AptError::Usbmuxd(_) => -3,
-            AptError::Pairing(_) => -4,
-            AptError::Service(_) => -5,
-            AptError::Io(_) => -6,
-            AptError::Json(_) | AptError::Internal(_) => -7,
+            IdtError::InvalidArg(_) => -1,
+            IdtError::NoDevice => -2,
+            IdtError::Usbmuxd(_) => -3,
+            IdtError::Pairing(_) => -4,
+            IdtError::Service(_) => -5,
+            IdtError::Io(_) => -6,
+            IdtError::Json(_) | IdtError::Internal(_) => -7,
         }
     }
 }
 
-impl From<idevice::IdeviceError> for AptError {
+impl From<idevice::IdeviceError> for IdtError {
     fn from(e: idevice::IdeviceError) -> Self {
         let msg = e.to_string();
         if msg.contains("pair") || msg.contains("Pair") || msg.contains("Passcode") {
-            AptError::Pairing(msg)
+            IdtError::Pairing(msg)
         } else {
-            AptError::Service(msg)
+            IdtError::Service(msg)
         }
     }
 }
 
-pub type AptResult<T> = Result<T, AptError>;
+pub type IdtResult<T> = Result<T, IdtError>;

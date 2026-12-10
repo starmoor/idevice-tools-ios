@@ -1,18 +1,18 @@
 [package]
-name = "apple-tools"
+name = "idevice-tools"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Apple device management library (C ABI) and CLI for jailbroken iOS"
+description = "iOS/iPadOS device management library (C ABI) and CLI for jailbroken iOS"
 
 [lib]
-name = "appletools"
+name = "idevicetools"
 crate-type = ["staticlib", "rlib"]
 path = "src/lib.rs"
 
 [[bin]]
-name = "apple-tools"
-path = "src/bin/apple-tools.rs"
+name = "idevice-tools"
+path = "src/bin/idevice-tools.rs"
 
 [dependencies]
 idevice = { version = "0.1.68", default-features = false, features = [

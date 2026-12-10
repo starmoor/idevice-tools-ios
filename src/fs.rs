@@ -7,7 +7,7 @@ use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::conn::provider_for;
-use crate::error::AptResult;
+use crate::error::IdtResult;
 
 const IO_CHUNK_BYTES: usize = 256 * 1024;
 
@@ -39,7 +39,7 @@ pub struct FsEntry {
     pub link_target: Option<String>,
 }
 
-async fn open_afc(udid: Option<&str>, scope: &FsScope) -> AptResult<AfcClient> {
+async fn open_afc(udid: Option<&str>, scope: &FsScope) -> IdtResult<AfcClient> {
     let (provider, _) = provider_for(udid).await?;
     match scope {
         FsScope::Media => Ok(AfcClient::connect(&provider).await?),
@@ -78,7 +78,7 @@ pub async fn fs_stat(
     udid: Option<&str>,
     scope: &FsScope,
     remote_path: &str,
-) -> AptResult<FsEntry> {
+) -> IdtResult<FsEntry> {
     let mut afc = open_afc(udid, scope).await?;
     let info = afc.get_file_info(remote_path).await?;
     Ok(FsEntry {
@@ -95,7 +95,7 @@ pub async fn fs_ls(
     udid: Option<&str>,
     scope: &FsScope,
     remote_path: &str,
-) -> AptResult<Vec<FsEntry>> {
+) -> IdtResult<Vec<FsEntry>> {
     let mut afc = open_afc(udid, scope).await?;
     let names = afc.list_dir(remote_path).await?;
     let mut entries = Vec::new();
@@ -133,7 +133,7 @@ pub async fn fs_pull(
     scope: &FsScope,
     remote_path: &str,
     local_path: &str,
-) -> AptResult<u64> {
+) -> IdtResult<u64> {
     let mut afc = open_afc(udid, scope).await?;
     let mut fd = afc.open(remote_path, AfcFopenMode::RdOnly).await?;
     if let Some(parent) = Path::new(local_path).parent() {
@@ -162,7 +162,7 @@ pub async fn fs_push(
     scope: &FsScope,
     local_path: &str,
     remote_path: &str,
-) -> AptResult<u64> {
+) -> IdtResult<u64> {
     let mut file = tokio::fs::File::open(local_path).await?;
     let mut afc = open_afc(udid, scope).await?;
     let mut fd = afc.open(remote_path, AfcFopenMode::WrOnly).await?;
@@ -184,7 +184,7 @@ pub async fn fs_mkdir(
     udid: Option<&str>,
     scope: &FsScope,
     remote_path: &str,
-) -> AptResult<()> {
+) -> IdtResult<()> {
     let mut afc = open_afc(udid, scope).await?;
     afc.mk_dir(remote_path).await?;
     Ok(())
@@ -195,7 +195,7 @@ pub async fn fs_rename(
     scope: &FsScope,
     src_path: &str,
     dst_path: &str,
-) -> AptResult<()> {
+) -> IdtResult<()> {
     let mut afc = open_afc(udid, scope).await?;
     afc.rename(src_path, dst_path).await?;
     Ok(())
@@ -206,7 +206,7 @@ pub async fn fs_rm(
     scope: &FsScope,
     remote_path: &str,
     recursive: bool,
-) -> AptResult<()> {
+) -> IdtResult<()> {
     let mut afc = open_afc(udid, scope).await?;
     if recursive {
         afc.remove_all(remote_path).await?;

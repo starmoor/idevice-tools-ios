@@ -5,20 +5,20 @@ use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
 use crate::conn::provider_for;
-use crate::error::AptResult;
+use crate::error::IdtResult;
 use crate::fs::{join_remote, FsEntry};
 
 const CRASH_CHUNK_BYTES: usize = 256 * 1024;
 
 /// Trigger `com.apple.crashreportmover` so pending crash logs are flushed into the AFC directory.
-pub async fn crash_flush(udid: Option<&str>) -> AptResult<()> {
+pub async fn crash_flush(udid: Option<&str>) -> IdtResult<()> {
     let (provider, _) = provider_for(udid).await?;
     flush_reports(&provider).await?;
     Ok(())
 }
 
 /// List crash report entries in the given directory (defaults to `/`).
-pub async fn crash_ls(udid: Option<&str>, dir_path: Option<&str>) -> AptResult<Vec<FsEntry>> {
+pub async fn crash_ls(udid: Option<&str>, dir_path: Option<&str>) -> IdtResult<Vec<FsEntry>> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = CrashReportCopyMobileClient::connect(&provider).await?;
     let dir = dir_path.unwrap_or("/");
@@ -58,7 +58,7 @@ pub async fn crash_pull(
     udid: Option<&str>,
     remote_path: &str,
     local_path: &str,
-) -> AptResult<u64> {
+) -> IdtResult<u64> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = CrashReportCopyMobileClient::connect(&provider).await?;
     let normalized = if remote_path.starts_with('/') {
@@ -95,7 +95,7 @@ pub async fn crash_rm(
     udid: Option<&str>,
     remote_path: &str,
     recursive: bool,
-) -> AptResult<()> {
+) -> IdtResult<()> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = CrashReportCopyMobileClient::connect(&provider).await?;
     let normalized = if remote_path.starts_with('/') {

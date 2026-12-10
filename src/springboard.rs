@@ -5,7 +5,7 @@ use serde_json::Value as JsonValue;
 use std::path::Path;
 
 use crate::conn::provider_for;
-use crate::error::AptResult;
+use crate::error::IdtResult;
 use crate::inspect::plist_to_json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ fn orientation_info(o: InterfaceOrientation) -> OrientationInfo {
     }
 }
 
-async fn write_bytes(local_path: &str, data: &[u8]) -> AptResult<u64> {
+async fn write_bytes(local_path: &str, data: &[u8]) -> IdtResult<u64> {
     if let Some(parent) = Path::new(local_path).parent() {
         if !parent.as_os_str().is_empty() {
             tokio::fs::create_dir_all(parent).await?;
@@ -60,7 +60,7 @@ pub async fn save_app_icon_png(
     udid: Option<&str>,
     bundle_id: &str,
     local_path: &str,
-) -> AptResult<u64> {
+) -> IdtResult<u64> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = SpringBoardServicesClient::connect(&provider).await?;
     let png = client.get_icon_pngdata(bundle_id.to_string()).await?;
@@ -72,7 +72,7 @@ pub async fn save_wallpaper_png(
     udid: Option<&str>,
     kind: WallpaperKind,
     local_path: &str,
-) -> AptResult<u64> {
+) -> IdtResult<u64> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = SpringBoardServicesClient::connect(&provider).await?;
     let png = match kind {
@@ -83,7 +83,7 @@ pub async fn save_wallpaper_png(
 }
 
 /// Query the device's current SpringBoard interface orientation.
-pub async fn get_orientation(udid: Option<&str>) -> AptResult<OrientationInfo> {
+pub async fn get_orientation(udid: Option<&str>) -> IdtResult<OrientationInfo> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = SpringBoardServicesClient::connect(&provider).await?;
     let o = client.get_interface_orientation().await?;
@@ -91,7 +91,7 @@ pub async fn get_orientation(udid: Option<&str>) -> AptResult<OrientationInfo> {
 }
 
 /// Query the device's home screen icon layout as JSON.
-pub async fn get_icon_state(udid: Option<&str>) -> AptResult<JsonValue> {
+pub async fn get_icon_state(udid: Option<&str>) -> IdtResult<JsonValue> {
     let (provider, _) = provider_for(udid).await?;
     let mut client = SpringBoardServicesClient::connect(&provider).await?;
     let val = client.get_icon_state(None).await?;
