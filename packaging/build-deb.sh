@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${1:-rootless}"
-VERSION="0.1.0"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 PKG_ID="com.starmoor.apple-tools"
 RUST_TARGET="aarch64-apple-ios"
 
@@ -43,6 +43,7 @@ cp "$ROOT_DIR/target/$RUST_TARGET/release/apple-tools" "$STAGE${PREFIX}/usr/bin/
 chmod 0755 "$STAGE${PREFIX}/usr/bin/apple-tools"
 
 cp "$ROOT_DIR/include/apt/apple_tools.h" "$STAGE${PREFIX}/usr/include/apt/apple_tools.h"
+cp "$ROOT_DIR/include/apt/module.modulemap" "$STAGE${PREFIX}/usr/include/apt/module.modulemap"
 cp "$ROOT_DIR/entitlements/apple-tools.plist" \
    "$STAGE${PREFIX}/usr/share/apple-tools-ios/entitlements/apple-tools.plist"
 

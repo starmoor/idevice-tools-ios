@@ -1,0 +1,4 @@
+module AppleTools {
+    header "apple_tools.h"
+    export *
+}

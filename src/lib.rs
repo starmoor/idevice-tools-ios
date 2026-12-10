@@ -1,8 +1,11 @@
 pub mod app;
 pub mod conn;
+pub mod crash;
 pub mod error;
 pub mod ffi;
+pub mod forward;
 pub mod fs;
 pub mod inspect;
 pub mod power;
+pub mod springboard;
 pub mod syslog;

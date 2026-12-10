@@ -1,8 +1,18 @@
-use appletools::app::{app_install, app_list, app_uninstall, list_profiles};
+use appletools::app::{
+    app_install, app_list, app_uninstall, install_profile, list_profiles, remove_profile,
+};
 use appletools::conn::{list_devices, pair_device, unpair_device};
-use appletools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rm};
-use appletools::inspect::{battery_report, inspect_device};
+use appletools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
+use appletools::forward::forward_port;
+use appletools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rename, fs_rm, fs_stat, FsScope};
+use appletools::inspect::{
+    battery_report, diag_ioregistry, diag_mobilegestalt, inspect_device, lockdown_get,
+    set_device_name,
+};
 use appletools::power::{run_power_action, PowerAction};
+use appletools::springboard::{
+    get_icon_state, get_orientation, save_app_icon_png, save_wallpaper_png, WallpaperKind,
+};
 use appletools::syslog::stream_syslog;
 use clap::{Parser, Subcommand};
 
@@ -33,11 +43,24 @@ enum Command {
     Inspect,
     /// Detailed battery health and cycle count report
     Battery,
+    /// Read/write raw lockdown properties
+    Info {
+        #[command(subcommand)]
+        action: InfoCmd,
+    },
+    /// DiagnosticsRelay queries (MobileGestalt / IORegistry)
+    Diag {
+        #[command(subcommand)]
+        action: DiagCmd,
+    },
     /// File management over AFC / House Arrest
     Fs {
-        /// Access an app's shared Documents via House Arrest
+        /// Access an app's shared Documents (or full container with --container)
         #[arg(long)]
         app: Option<String>,
+        /// Use House Arrest VendContainer instead of VendDocuments (dev-signed apps)
+        #[arg(long)]
+        container: bool,
         #[command(subcommand)]
         action: FsCmd,
     },
@@ -45,6 +68,26 @@ enum Command {
     App {
         #[command(subcommand)]
         action: AppCmd,
+    },
+    /// Crash report inspection and export
+    Crash {
+        #[command(subcommand)]
+        action: CrashCmd,
+    },
+    /// SpringBoard assets (app icons, wallpapers, orientation, layout)
+    Sb {
+        #[command(subcommand)]
+        action: SbCmd,
+    },
+    /// Forward a local TCP port to a device port over USB (iproxy equivalent)
+    Forward {
+        /// Local listen port
+        local_port: u16,
+        /// Target port on the connected Apple device
+        device_port: u16,
+        /// Local bind address
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
     },
     /// Stream live device syslog
     Syslog {
@@ -63,22 +106,43 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum InfoCmd {
+    /// Query lockdown value(s) by optional domain and key
+    Get {
+        #[arg(short = 'd', long)]
+        domain: Option<String>,
+        key: Option<String>,
+    },
+    /// Rename the connected device
+    SetName { name: String },
+}
+
+#[derive(Subcommand)]
+enum DiagCmd {
+    /// Query one or more MobileGestalt keys
+    Mobilegestalt { keys: Vec<String> },
+    /// Query an IORegistry entry
+    Ioreg {
+        #[arg(long)]
+        plane: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        class: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum FsCmd {
+    Stat { path: String },
     Ls {
         #[arg(default_value = "/")]
         path: String,
     },
-    Pull {
-        remote: String,
-        local: String,
-    },
-    Push {
-        local: String,
-        remote: String,
-    },
-    Mkdir {
-        path: String,
-    },
+    Pull { remote: String, local: String },
+    Push { local: String, remote: String },
+    Mkdir { path: String },
+    Mv { src: String, dst: String },
     Rm {
         path: String,
         #[arg(short = 'r', long)]
@@ -99,6 +163,45 @@ enum AppCmd {
     Uninstall { bundle_id: String },
     /// List installed provisioning profiles
     Profiles,
+    /// Install a .mobileprovision file
+    ProfileInstall { path: String },
+    /// Remove a provisioning profile by UUID
+    ProfileRm { uuid: String },
+}
+
+#[derive(Subcommand)]
+enum CrashCmd {
+    /// Flush pending crash logs via crashreportmover
+    Flush,
+    /// List crash log files
+    Ls {
+        #[arg(default_value = "/")]
+        path: String,
+    },
+    /// Pull a crash log file to a local path
+    Pull { remote: String, local: String },
+    /// Remove a crash log file or directory
+    Rm {
+        path: String,
+        #[arg(short = 'r', long)]
+        recursive: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SbCmd {
+    /// Save an app's PNG icon to a local file
+    Icon { bundle_id: String, output: String },
+    /// Save the device wallpaper preview PNG (home or lock)
+    Wallpaper {
+        output: String,
+        #[arg(long)]
+        lock: bool,
+    },
+    /// Show current SpringBoard interface orientation
+    Orientation,
+    /// Dump home screen icon layout as JSON
+    IconState,
 }
 
 #[derive(Subcommand)]
@@ -114,6 +217,10 @@ fn fmt_gb(bytes: Option<u64>) -> String {
         Some(b) => format!("{:.1} GB", (b as f64) / 1_000_000_000.0),
         None => "-".into(),
     }
+}
+
+fn fmt_opt<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_else(|| "-".into())
 }
 
 #[tokio::main]
@@ -155,33 +262,57 @@ async fn main() {
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&rep)?);
                 } else {
-                    println!("Device:       {} ({})",
+                    println!(
+                        "Device:       {} ({})",
                         rep.device_name.as_deref().unwrap_or("-"),
-                        rep.product_type.as_deref().unwrap_or("-"));
+                        rep.product_type.as_deref().unwrap_or("-")
+                    );
                     println!("UDID:         {}", rep.udid);
-                    println!("Model:        {} {} ({})",
+                    println!(
+                        "Model:        {} {} ({} / {})",
                         rep.model_number.as_deref().unwrap_or("-"),
                         rep.region_info.as_deref().unwrap_or(""),
-                        rep.hardware_model.as_deref().unwrap_or("-"));
+                        rep.hardware_model.as_deref().unwrap_or("-"),
+                        rep.hardware_platform.as_deref().unwrap_or("-")
+                    );
                     println!("Serial:       {}", rep.serial_number.as_deref().unwrap_or("-"));
-                    println!("OS Version:   {} ({})",
+                    println!(
+                        "OS Version:   {} ({})",
                         rep.product_version.as_deref().unwrap_or("-"),
-                        rep.build_version.as_deref().unwrap_or("-"));
-                    println!("Activation:   {} (paired: {})",
+                        rep.build_version.as_deref().unwrap_or("-")
+                    );
+                    println!(
+                        "Activation:   {} (paired: {}, passcode: {})",
                         rep.activation_state.as_deref().unwrap_or("-"),
-                        rep.paired);
-                    println!("Wi-Fi / BT:   {} / {}",
+                        rep.paired,
+                        fmt_opt(rep.password_protected)
+                    );
+                    println!(
+                        "Wi-Fi / BT:   {} / {}",
                         rep.wifi_address.as_deref().unwrap_or("-"),
-                        rep.bluetooth_address.as_deref().unwrap_or("-"));
-                    println!("Storage:      {} available / {} total",
+                        rep.bluetooth_address.as_deref().unwrap_or("-")
+                    );
+                    println!(
+                        "Sync / Bak:   wifi_sync={}  encrypted_backup={}  icloud_backup={}",
+                        fmt_opt(rep.wifi_sync_enabled),
+                        fmt_opt(rep.backup_encrypted),
+                        fmt_opt(rep.icloud_backup_enabled)
+                    );
+                    println!(
+                        "Storage:      {} available / {} total",
                         fmt_gb(rep.disk.available_data_bytes),
-                        fmt_gb(rep.disk.total_disk_bytes));
-                    println!("Battery:      {}%  cycles={}  health={}%  ({}/{} mAh)",
-                        rep.battery.current_capacity.map(|v| v.to_string()).unwrap_or("-".into()),
-                        rep.battery.cycle_count.map(|v| v.to_string()).unwrap_or("-".into()),
-                        rep.battery.health_percent.map(|v| format!("{v:.1}")).unwrap_or("-".into()),
-                        rep.battery.nominal_charge_capacity_mah.map(|v| v.to_string()).unwrap_or("-".into()),
-                        rep.battery.design_capacity_mah.map(|v| v.to_string()).unwrap_or("-".into()),
+                        fmt_gb(rep.disk.total_disk_bytes)
+                    );
+                    println!(
+                        "Battery:      {}%  cycles={}  health={}%  ({}/{} mAh)",
+                        fmt_opt(rep.battery.current_capacity),
+                        fmt_opt(rep.battery.cycle_count),
+                        rep.battery
+                            .health_percent
+                            .map(|v| format!("{v:.1}"))
+                            .unwrap_or_else(|| "-".into()),
+                        fmt_opt(rep.battery.nominal_charge_capacity_mah),
+                        fmt_opt(rep.battery.design_capacity_mah),
                     );
                 }
             }
@@ -190,22 +321,78 @@ async fn main() {
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&rep)?);
                 } else {
-                    println!("Level:        {}%", rep.current_capacity.map(|v| v.to_string()).unwrap_or("-".into()));
-                    println!("Charging:     {}", rep.is_charging.map(|v| v.to_string()).unwrap_or("-".into()));
-                    println!("Cycles:       {}", rep.cycle_count.map(|v| v.to_string()).unwrap_or("-".into()));
-                    println!("Design:       {} mAh", rep.design_capacity_mah.map(|v| v.to_string()).unwrap_or("-".into()));
-                    println!("Nominal Max:  {} mAh", rep.nominal_charge_capacity_mah.map(|v| v.to_string()).unwrap_or("-".into()));
-                    println!("Raw Max:      {} mAh", rep.raw_max_capacity_mah.map(|v| v.to_string()).unwrap_or("-".into()));
-                    println!("Health:       {}%", rep.health_percent.map(|v| format!("{v:.1}")).unwrap_or("-".into()));
-                    println!("Temperature:  {} C", rep.temperature_c.map(|v| format!("{v:.1}")).unwrap_or("-".into()));
-                    println!("Voltage:      {} mV", rep.voltage_mv.map(|v| v.to_string()).unwrap_or("-".into()));
+                    println!("Level:        {}%", fmt_opt(rep.current_capacity));
+                    println!("Charging:     {}", fmt_opt(rep.is_charging));
+                    println!("Cycles:       {}", fmt_opt(rep.cycle_count));
+                    println!("Design:       {} mAh", fmt_opt(rep.design_capacity_mah));
+                    println!("Nominal Max:  {} mAh", fmt_opt(rep.nominal_charge_capacity_mah));
+                    println!("Raw Max:      {} mAh", fmt_opt(rep.raw_max_capacity_mah));
+                    println!(
+                        "Health:       {}%",
+                        rep.health_percent
+                            .map(|v| format!("{v:.1}"))
+                            .unwrap_or_else(|| "-".into())
+                    );
+                    println!(
+                        "Temperature:  {} C",
+                        rep.temperature_c
+                            .map(|v| format!("{v:.1}"))
+                            .unwrap_or_else(|| "-".into())
+                    );
+                    println!("Voltage:      {} mV", fmt_opt(rep.voltage_mv));
+                    println!("Current:      {} mA", fmt_opt(rep.instant_amperage_ma));
+                    if let Some(w) = rep.adapter_watts {
+                        println!("Adapter:      {w} W");
+                    }
+                    if let Some(s) = rep.battery_serial {
+                        println!("Serial:       {s}");
+                    }
                 }
             }
-            Command::Fs { app, action } => {
-                let app_id = app.as_deref();
+            Command::Info { action } => match action {
+                InfoCmd::Get { domain, key } => {
+                    let v = lockdown_get(udid, domain.as_deref(), key.as_deref()).await?;
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                InfoCmd::SetName { name } => {
+                    set_device_name(udid, &name).await?;
+                    println!("Device renamed to {name}");
+                }
+            },
+            Command::Diag { action } => match action {
+                DiagCmd::Mobilegestalt { keys } => {
+                    let v = diag_mobilegestalt(udid, keys).await?;
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                DiagCmd::Ioreg { plane, name, class } => {
+                    let v = diag_ioregistry(
+                        udid,
+                        plane.as_deref(),
+                        name.as_deref(),
+                        class.as_deref(),
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+            },
+            Command::Fs {
+                app,
+                container,
+                action,
+            } => {
+                let scope = FsScope::from_parts(app.as_deref(), container);
                 match action {
+                    FsCmd::Stat { path } => {
+                        let e = fs_stat(udid, &scope, &path).await?;
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&e)?);
+                        } else {
+                            let kind = if e.is_dir { "dir" } else { "file" };
+                            println!("{kind}  {} bytes  {}  {}", e.size, e.modified, e.path);
+                        }
+                    }
                     FsCmd::Ls { path } => {
-                        let entries = fs_ls(udid, app_id, &path).await?;
+                        let entries = fs_ls(udid, &scope, &path).await?;
                         if cli.json {
                             println!("{}", serde_json::to_string_pretty(&entries)?);
                         } else {
@@ -216,19 +403,23 @@ async fn main() {
                         }
                     }
                     FsCmd::Pull { remote, local } => {
-                        let n = fs_pull(udid, app_id, &remote, &local).await?;
+                        let n = fs_pull(udid, &scope, &remote, &local).await?;
                         println!("Pulled {n} bytes -> {local}");
                     }
                     FsCmd::Push { local, remote } => {
-                        let n = fs_push(udid, app_id, &local, &remote).await?;
+                        let n = fs_push(udid, &scope, &local, &remote).await?;
                         println!("Pushed {n} bytes -> {remote}");
                     }
                     FsCmd::Mkdir { path } => {
-                        fs_mkdir(udid, app_id, &path).await?;
+                        fs_mkdir(udid, &scope, &path).await?;
                         println!("Created {path}");
                     }
+                    FsCmd::Mv { src, dst } => {
+                        fs_rename(udid, &scope, &src, &dst).await?;
+                        println!("Renamed {src} -> {dst}");
+                    }
                     FsCmd::Rm { path, recursive } => {
-                        fs_rm(udid, app_id, &path, recursive).await?;
+                        fs_rm(udid, &scope, &path, recursive).await?;
                         println!("Removed {path}");
                     }
                 }
@@ -258,11 +449,84 @@ async fn main() {
                         println!("{}", serde_json::to_string_pretty(&list)?);
                     } else {
                         for p in list {
-                            println!("{}  {}  ({})  exp={}", p.uuid, p.name, p.team_name, p.expiration_date);
+                            println!(
+                                "{}  {}  ({})  exp={}",
+                                p.uuid, p.name, p.team_name, p.expiration_date
+                            );
                         }
                     }
                 }
+                AppCmd::ProfileInstall { path } => {
+                    install_profile(udid, &path).await?;
+                    println!("Installed profile {path}");
+                }
+                AppCmd::ProfileRm { uuid } => {
+                    remove_profile(udid, &uuid).await?;
+                    println!("Removed profile {uuid}");
+                }
             },
+            Command::Crash { action } => match action {
+                CrashCmd::Flush => {
+                    crash_flush(udid).await?;
+                    println!("Flushed crash reports");
+                }
+                CrashCmd::Ls { path } => {
+                    let entries = crash_ls(udid, Some(&path)).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&entries)?);
+                    } else {
+                        for e in entries {
+                            let kind = if e.is_dir { "d" } else { "-" };
+                            println!("{kind} {:>10}  {}  {}", e.size, e.modified, e.name);
+                        }
+                    }
+                }
+                CrashCmd::Pull { remote, local } => {
+                    let n = crash_pull(udid, &remote, &local).await?;
+                    println!("Pulled {n} bytes -> {local}");
+                }
+                CrashCmd::Rm { path, recursive } => {
+                    crash_rm(udid, &path, recursive).await?;
+                    println!("Removed {path}");
+                }
+            },
+            Command::Sb { action } => match action {
+                SbCmd::Icon { bundle_id, output } => {
+                    let n = save_app_icon_png(udid, &bundle_id, &output).await?;
+                    println!("Saved {n} bytes -> {output}");
+                }
+                SbCmd::Wallpaper { output, lock } => {
+                    let kind = if lock {
+                        WallpaperKind::LockScreen
+                    } else {
+                        WallpaperKind::HomeScreen
+                    };
+                    let n = save_wallpaper_png(udid, kind, &output).await?;
+                    println!("Saved {n} bytes -> {output}");
+                }
+                SbCmd::Orientation => {
+                    let info = get_orientation(udid).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&info)?);
+                    } else {
+                        println!("{} ({})", info.name, info.code);
+                    }
+                }
+                SbCmd::IconState => {
+                    let state = get_icon_state(udid).await?;
+                    println!("{}", serde_json::to_string_pretty(&state)?);
+                }
+            },
+            Command::Forward {
+                local_port,
+                device_port,
+                bind,
+            } => {
+                forward_port(udid, &bind, local_port, device_port, |h, lp, u, dp| {
+                    println!("Forwarding {h}:{lp} -> {u}:{dp} (Ctrl-C to stop)");
+                })
+                .await?;
+            }
             Command::Syslog { grep, limit } => {
                 stream_syslog(udid, grep.as_deref(), limit, |line| {
                     println!("{line}");

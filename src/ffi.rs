@@ -1,12 +1,17 @@
 use std::ffi::{CStr, CString};
+use std::future::Future;
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::OnceLock;
 
-use crate::error::AptError;
+use serde::Serialize;
+
+use crate::error::{AptError, AptResult};
+use crate::fs::FsScope;
 use crate::power::PowerAction;
+use crate::springboard::WallpaperKind;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-static VERSION_CSTR: &[u8] = b"0.1.0\0";
+static VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 fn rt() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
@@ -46,6 +51,36 @@ unsafe fn finish_err(err: AptError, out_err: *mut *mut c_char) -> c_int {
     code
 }
 
+unsafe fn run_json<T, F>(fut: F, out_json: *mut *mut c_char, out_err: *mut *mut c_char) -> c_int
+where
+    T: Serialize,
+    F: Future<Output = AptResult<T>>,
+{
+    clear_ptr(out_json);
+    clear_ptr(out_err);
+    match rt().block_on(fut) {
+        Ok(val) => match serde_json::to_string(&val) {
+            Ok(j) => {
+                write_cstr(out_json, &j);
+                0
+            }
+            Err(e) => finish_err(AptError::Json(e), out_err),
+        },
+        Err(e) => finish_err(e, out_err),
+    }
+}
+
+unsafe fn run_unit<T, F>(fut: F, out_err: *mut *mut c_char) -> c_int
+where
+    F: Future<Output = AptResult<T>>,
+{
+    clear_ptr(out_err);
+    match rt().block_on(fut) {
+        Ok(_) => 0,
+        Err(e) => finish_err(e, out_err),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn apt_version() -> *const c_char {
     VERSION_CSTR.as_ptr() as *const c_char
@@ -63,36 +98,17 @@ pub unsafe extern "C" fn apt_list_devices_json(
     out_json: *mut *mut c_char,
     out_err: *mut *mut c_char,
 ) -> c_int {
-    clear_ptr(out_json);
-    clear_ptr(out_err);
-    match rt().block_on(crate::conn::list_devices()) {
-        Ok(devs) => match serde_json::to_string(&devs) {
-            Ok(j) => {
-                write_cstr(out_json, &j);
-                0
-            }
-            Err(e) => finish_err(AptError::Json(e), out_err),
-        },
-        Err(e) => finish_err(e, out_err),
-    }
+    run_json(crate::conn::list_devices(), out_json, out_err)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn apt_pair(udid: *const c_char, out_err: *mut *mut c_char) -> c_int {
-    clear_ptr(out_err);
-    match rt().block_on(crate::conn::pair_device(cstr_opt(udid))) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    run_unit(crate::conn::pair_device(cstr_opt(udid)), out_err)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn apt_unpair(udid: *const c_char, out_err: *mut *mut c_char) -> c_int {
-    clear_ptr(out_err);
-    match rt().block_on(crate::conn::unpair_device(cstr_opt(udid))) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    run_unit(crate::conn::unpair_device(cstr_opt(udid)), out_err)
 }
 
 #[no_mangle]
@@ -101,18 +117,11 @@ pub unsafe extern "C" fn apt_inspect_json(
     out_json: *mut *mut c_char,
     out_err: *mut *mut c_char,
 ) -> c_int {
-    clear_ptr(out_json);
-    clear_ptr(out_err);
-    match rt().block_on(crate::inspect::inspect_device(cstr_opt(udid))) {
-        Ok(rep) => match serde_json::to_string(&rep) {
-            Ok(j) => {
-                write_cstr(out_json, &j);
-                0
-            }
-            Err(e) => finish_err(AptError::Json(e), out_err),
-        },
-        Err(e) => finish_err(e, out_err),
-    }
+    run_json(
+        crate::inspect::inspect_device(cstr_opt(udid)),
+        out_json,
+        out_err,
+    )
 }
 
 #[no_mangle]
@@ -121,18 +130,102 @@ pub unsafe extern "C" fn apt_battery_json(
     out_json: *mut *mut c_char,
     out_err: *mut *mut c_char,
 ) -> c_int {
+    run_json(
+        crate::inspect::battery_report(cstr_opt(udid)),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_lockdown_get_json(
+    udid: *const c_char,
+    domain: *const c_char,
+    key: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::inspect::lockdown_get(cstr_opt(udid), cstr_opt(domain), cstr_opt(key)),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_set_device_name(
+    udid: *const c_char,
+    new_name: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(name) = cstr_opt(new_name) else {
+        return finish_err(AptError::InvalidArg("missing device name".into()), out_err);
+    };
+    run_unit(crate::inspect::set_device_name(cstr_opt(udid), name), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_diag_mobilegestalt_json(
+    udid: *const c_char,
+    keys_csv: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
     clear_ptr(out_json);
     clear_ptr(out_err);
-    match rt().block_on(crate::inspect::battery_report(cstr_opt(udid))) {
-        Ok(rep) => match serde_json::to_string(&rep) {
-            Ok(j) => {
-                write_cstr(out_json, &j);
-                0
-            }
-            Err(e) => finish_err(AptError::Json(e), out_err),
-        },
-        Err(e) => finish_err(e, out_err),
-    }
+    let Some(csv) = cstr_opt(keys_csv) else {
+        return finish_err(AptError::InvalidArg("missing keys_csv".into()), out_err);
+    };
+    let keys: Vec<String> = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    run_json(
+        crate::inspect::diag_mobilegestalt(cstr_opt(udid), keys),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_diag_ioregistry_json(
+    udid: *const c_char,
+    plane: *const c_char,
+    name: *const c_char,
+    entry_class: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::inspect::diag_ioregistry(
+            cstr_opt(udid),
+            cstr_opt(plane),
+            cstr_opt(name),
+            cstr_opt(entry_class),
+        ),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_fs_stat_json(
+    udid: *const c_char,
+    app_bundle_id: *const c_char,
+    remote_path: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_json);
+    clear_ptr(out_err);
+    let Some(rp) = cstr_opt(remote_path) else {
+        return finish_err(AptError::InvalidArg("missing path".into()), out_err);
+    };
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_json(crate::fs::fs_stat(cstr_opt(udid), &scope, rp), out_json, out_err)
 }
 
 #[no_mangle]
@@ -143,26 +236,9 @@ pub unsafe extern "C" fn apt_fs_ls_json(
     out_json: *mut *mut c_char,
     out_err: *mut *mut c_char,
 ) -> c_int {
-    clear_ptr(out_json);
-    clear_ptr(out_err);
-    let rpath = match cstr_opt(remote_path) {
-        Some(s) => s,
-        None => "/",
-    };
-    match rt().block_on(crate::fs::fs_ls(
-        cstr_opt(udid),
-        cstr_opt(app_bundle_id),
-        rpath,
-    )) {
-        Ok(list) => match serde_json::to_string(&list) {
-            Ok(j) => {
-                write_cstr(out_json, &j);
-                0
-            }
-            Err(e) => finish_err(AptError::Json(e), out_err),
-        },
-        Err(e) => finish_err(e, out_err),
-    }
+    let rpath = cstr_opt(remote_path).unwrap_or("/");
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_json(crate::fs::fs_ls(cstr_opt(udid), &scope, rpath), out_json, out_err)
 }
 
 #[no_mangle]
@@ -177,15 +253,8 @@ pub unsafe extern "C" fn apt_fs_pull(
     let (Some(rp), Some(lp)) = (cstr_opt(remote_path), cstr_opt(local_path)) else {
         return finish_err(AptError::InvalidArg("missing path".into()), out_err);
     };
-    match rt().block_on(crate::fs::fs_pull(
-        cstr_opt(udid),
-        cstr_opt(app_bundle_id),
-        rp,
-        lp,
-    )) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_unit(crate::fs::fs_pull(cstr_opt(udid), &scope, rp, lp), out_err)
 }
 
 #[no_mangle]
@@ -200,15 +269,8 @@ pub unsafe extern "C" fn apt_fs_push(
     let (Some(lp), Some(rp)) = (cstr_opt(local_path), cstr_opt(remote_path)) else {
         return finish_err(AptError::InvalidArg("missing path".into()), out_err);
     };
-    match rt().block_on(crate::fs::fs_push(
-        cstr_opt(udid),
-        cstr_opt(app_bundle_id),
-        lp,
-        rp,
-    )) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_unit(crate::fs::fs_push(cstr_opt(udid), &scope, lp, rp), out_err)
 }
 
 #[no_mangle]
@@ -222,14 +284,24 @@ pub unsafe extern "C" fn apt_fs_mkdir(
     let Some(rp) = cstr_opt(remote_path) else {
         return finish_err(AptError::InvalidArg("missing path".into()), out_err);
     };
-    match rt().block_on(crate::fs::fs_mkdir(
-        cstr_opt(udid),
-        cstr_opt(app_bundle_id),
-        rp,
-    )) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_unit(crate::fs::fs_mkdir(cstr_opt(udid), &scope, rp), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_fs_rename(
+    udid: *const c_char,
+    app_bundle_id: *const c_char,
+    src_path: *const c_char,
+    dst_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let (Some(src), Some(dst)) = (cstr_opt(src_path), cstr_opt(dst_path)) else {
+        return finish_err(AptError::InvalidArg("missing path".into()), out_err);
+    };
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_unit(crate::fs::fs_rename(cstr_opt(udid), &scope, src, dst), out_err)
 }
 
 #[no_mangle]
@@ -244,15 +316,8 @@ pub unsafe extern "C" fn apt_fs_rm(
     let Some(rp) = cstr_opt(remote_path) else {
         return finish_err(AptError::InvalidArg("missing path".into()), out_err);
     };
-    match rt().block_on(crate::fs::fs_rm(
-        cstr_opt(udid),
-        cstr_opt(app_bundle_id),
-        rp,
-        recursive,
-    )) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    let scope = FsScope::from_parts(cstr_opt(app_bundle_id), false);
+    run_unit(crate::fs::fs_rm(cstr_opt(udid), &scope, rp, recursive), out_err)
 }
 
 #[no_mangle]
@@ -262,18 +327,11 @@ pub unsafe extern "C" fn apt_app_list_json(
     out_json: *mut *mut c_char,
     out_err: *mut *mut c_char,
 ) -> c_int {
-    clear_ptr(out_json);
-    clear_ptr(out_err);
-    match rt().block_on(crate::app::app_list(cstr_opt(udid), cstr_opt(app_type))) {
-        Ok(apps) => match serde_json::to_string(&apps) {
-            Ok(j) => {
-                write_cstr(out_json, &j);
-                0
-            }
-            Err(e) => finish_err(AptError::Json(e), out_err),
-        },
-        Err(e) => finish_err(e, out_err),
-    }
+    run_json(
+        crate::app::app_list(cstr_opt(udid), cstr_opt(app_type)),
+        out_json,
+        out_err,
+    )
 }
 
 #[no_mangle]
@@ -286,10 +344,7 @@ pub unsafe extern "C" fn apt_app_install(
     let Some(p) = cstr_opt(local_ipa_path) else {
         return finish_err(AptError::InvalidArg("missing IPA path".into()), out_err);
     };
-    match rt().block_on(crate::app::app_install(cstr_opt(udid), p)) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    run_unit(crate::app::app_install(cstr_opt(udid), p), out_err)
 }
 
 #[no_mangle]
@@ -302,10 +357,7 @@ pub unsafe extern "C" fn apt_app_uninstall(
     let Some(b) = cstr_opt(bundle_id) else {
         return finish_err(AptError::InvalidArg("missing bundle_id".into()), out_err);
     };
-    match rt().block_on(crate::app::app_uninstall(cstr_opt(udid), b)) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    run_unit(crate::app::app_uninstall(cstr_opt(udid), b), out_err)
 }
 
 #[no_mangle]
@@ -314,18 +366,150 @@ pub unsafe extern "C" fn apt_profiles_json(
     out_json: *mut *mut c_char,
     out_err: *mut *mut c_char,
 ) -> c_int {
-    clear_ptr(out_json);
+    run_json(crate::app::list_profiles(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_profile_install(
+    udid: *const c_char,
+    local_profile_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
     clear_ptr(out_err);
-    match rt().block_on(crate::app::list_profiles(cstr_opt(udid))) {
-        Ok(list) => match serde_json::to_string(&list) {
-            Ok(j) => {
-                write_cstr(out_json, &j);
-                0
-            }
-            Err(e) => finish_err(AptError::Json(e), out_err),
-        },
-        Err(e) => finish_err(e, out_err),
-    }
+    let Some(p) = cstr_opt(local_profile_path) else {
+        return finish_err(AptError::InvalidArg("missing profile path".into()), out_err);
+    };
+    run_unit(crate::app::install_profile(cstr_opt(udid), p), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_profile_remove(
+    udid: *const c_char,
+    profile_uuid: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(id) = cstr_opt(profile_uuid) else {
+        return finish_err(AptError::InvalidArg("missing profile_uuid".into()), out_err);
+    };
+    run_unit(crate::app::remove_profile(cstr_opt(udid), id), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_crash_flush(udid: *const c_char, out_err: *mut *mut c_char) -> c_int {
+    run_unit(crate::crash::crash_flush(cstr_opt(udid)), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_crash_ls_json(
+    udid: *const c_char,
+    dir_path: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::crash::crash_ls(cstr_opt(udid), cstr_opt(dir_path)),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_crash_pull(
+    udid: *const c_char,
+    remote_path: *const c_char,
+    local_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let (Some(rp), Some(lp)) = (cstr_opt(remote_path), cstr_opt(local_path)) else {
+        return finish_err(AptError::InvalidArg("missing path".into()), out_err);
+    };
+    run_unit(crate::crash::crash_pull(cstr_opt(udid), rp, lp), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_crash_rm(
+    udid: *const c_char,
+    remote_path: *const c_char,
+    recursive: bool,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(rp) = cstr_opt(remote_path) else {
+        return finish_err(AptError::InvalidArg("missing path".into()), out_err);
+    };
+    run_unit(crate::crash::crash_rm(cstr_opt(udid), rp, recursive), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_sb_icon_png(
+    udid: *const c_char,
+    bundle_id: *const c_char,
+    local_png_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let (Some(b), Some(lp)) = (cstr_opt(bundle_id), cstr_opt(local_png_path)) else {
+        return finish_err(AptError::InvalidArg("missing bundle_id or path".into()), out_err);
+    };
+    run_unit(
+        crate::springboard::save_app_icon_png(cstr_opt(udid), b, lp),
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_sb_wallpaper_png(
+    udid: *const c_char,
+    kind: c_int,
+    local_png_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(lp) = cstr_opt(local_png_path) else {
+        return finish_err(AptError::InvalidArg("missing path".into()), out_err);
+    };
+    let wk = match kind {
+        0 => WallpaperKind::HomeScreen,
+        1 => WallpaperKind::LockScreen,
+        _ => {
+            return finish_err(
+                AptError::InvalidArg(format!("unknown wallpaper kind {kind}")),
+                out_err,
+            )
+        }
+    };
+    run_unit(
+        crate::springboard::save_wallpaper_png(cstr_opt(udid), wk, lp),
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_sb_orientation_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::springboard::get_orientation(cstr_opt(udid)),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apt_sb_icon_state_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::springboard::get_icon_state(cstr_opt(udid)),
+        out_json,
+        out_err,
+    )
 }
 
 #[no_mangle]
@@ -347,10 +531,7 @@ pub unsafe extern "C" fn apt_power_action(
             )
         }
     };
-    match rt().block_on(crate::power::run_power_action(cstr_opt(udid), act)) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
-    }
+    run_unit(crate::power::run_power_action(cstr_opt(udid), act), out_err)
 }
 
 pub type AptSyslogCb = extern "C" fn(*const c_char, *mut c_void) -> bool;
@@ -369,20 +550,37 @@ pub unsafe extern "C" fn apt_syslog_stream(
         return finish_err(AptError::InvalidArg("null callback".into()), out_err);
     };
     let ud = userdata as usize;
-    match rt().block_on(crate::syslog::stream_syslog(
-        cstr_opt(udid),
-        cstr_opt(filter),
-        max_lines,
-        |line| {
+    run_unit(
+        crate::syslog::stream_syslog(cstr_opt(udid), cstr_opt(filter), max_lines, |line| {
             let clean = line.replace('\0', "");
             if let Ok(cs) = CString::new(clean) {
                 cb(cs.as_ptr(), ud as *mut c_void)
             } else {
                 true
             }
-        },
-    )) {
-        Ok(_) => 0,
-        Err(e) => finish_err(e, out_err),
+        }),
+        out_err,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_is_non_empty_cstr() {
+        let s = unsafe { CStr::from_ptr(apt_version()) }
+            .to_str()
+            .expect("valid utf8");
+        assert_eq!(s, "0.2.0");
+    }
+
+    #[test]
+    fn null_args_return_invalid_arg_cleanly() {
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { apt_set_device_name(std::ptr::null(), std::ptr::null(), &mut err) };
+        assert_eq!(rc, -1);
+        assert!(!err.is_null());
+        unsafe { apt_string_free(err) };
     }
 }

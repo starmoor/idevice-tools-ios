@@ -1,6 +1,6 @@
 [package]
 name = "apple-tools"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Apple device management library (C ABI) and CLI for jailbroken iOS"
@@ -26,11 +26,13 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "misagent",
     "syslog_relay",
     "crashreportcopymobile",
+    "springboardservices",
 ] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time", "net", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1.8"
+base64 = "0.22"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 clap = { version = "4", features = ["derive"] }

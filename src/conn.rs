@@ -74,9 +74,15 @@ pub async fn resolve_device(udid: Option<&str>) -> AptResult<(UsbmuxdDevice, Usb
         .map_err(|e| AptError::Usbmuxd(e.to_string()))?;
 
     let dev = if let Some(want) = udid {
-        devices
+        let matching: Vec<UsbmuxdDevice> = devices
             .into_iter()
-            .find(|d| d.udid.eq_ignore_ascii_case(want))
+            .filter(|d| d.udid.eq_ignore_ascii_case(want))
+            .collect();
+        let usb = matching
+            .iter()
+            .find(|d| matches!(d.connection_type, Connection::Usb))
+            .cloned();
+        usb.or_else(|| matching.into_iter().next())
             .ok_or(AptError::NoDevice)?
     } else {
         // Prefer USB-attached devices first.

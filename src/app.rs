@@ -5,9 +5,12 @@ use idevice::misagent::MisagentClient;
 use idevice::IdeviceService;
 use serde::Serialize;
 use std::path::Path;
+use tokio::io::AsyncReadExt;
 
 use crate::conn::provider_for;
 use crate::error::{AptError, AptResult};
+
+const IPA_CHUNK_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppInfo {
@@ -16,6 +19,14 @@ pub struct AppInfo {
     pub version: String,
     pub short_version: String,
     pub app_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_os_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signer_identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub static_disk_usage: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dynamic_disk_usage: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +51,16 @@ pub async fn app_list(udid: Option<&str>, app_type: Option<&str>) -> AptResult<V
                 .unwrap_or("")
                 .to_string()
         };
+        let get_opt_s = |k: &str| -> Option<String> {
+            d.and_then(|m| m.get(k))
+                .and_then(|v| v.as_string())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let get_u64 = |k: &str| -> Option<u64> {
+            d.and_then(|m| m.get(k))
+                .and_then(|v| v.as_unsigned_integer())
+        };
         let name = {
             let n = get_s("CFBundleDisplayName");
             if n.is_empty() {
@@ -54,6 +75,10 @@ pub async fn app_list(udid: Option<&str>, app_type: Option<&str>) -> AptResult<V
             version: get_s("CFBundleVersion"),
             short_version: get_s("CFBundleShortVersionString"),
             app_type: get_s("ApplicationType"),
+            min_os_version: get_opt_s("MinimumOSVersion"),
+            signer_identity: get_opt_s("SignerIdentity"),
+            static_disk_usage: get_u64("StaticDiskUsage"),
+            dynamic_disk_usage: get_u64("DynamicDiskUsage"),
         });
     }
     out.sort_by(|a, b| a.bundle_id.cmp(&b.bundle_id));
@@ -66,23 +91,31 @@ pub async fn app_install(udid: Option<&str>, local_ipa_path: &str) -> AptResult<
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| AptError::InvalidArg("invalid IPA path".into()))?;
-    let data = tokio::fs::read(path).await?;
+    let mut file = tokio::fs::File::open(path).await?;
 
     let (provider, _) = provider_for(udid).await?;
 
-    // Upload IPA into /PublicStaging via AFC first.
+    // Stream-upload IPA into /PublicStaging via AFC in chunks to avoid OOM.
     let mut afc = AfcClient::connect(&provider).await?;
     let _ = afc.mk_dir("/PublicStaging").await;
     let remote_path = format!("/PublicStaging/{file_name}");
     {
         let mut fd = afc.open(&remote_path, AfcFopenMode::WrOnly).await?;
-        fd.write_entire(&data).await?;
+        let mut buf = vec![0u8; IPA_CHUNK_BYTES];
+        loop {
+            let n = file.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            fd.write_entire(&buf[..n]).await?;
+        }
         let _ = fd.close().await;
     }
 
     let mut inst = InstallationProxyClient::connect(&provider).await?;
-    inst.install(&remote_path, None).await?;
+    let install_res = inst.install(&remote_path, None).await;
     let _ = afc.remove(&remote_path).await;
+    install_res?;
     Ok(())
 }
 
@@ -93,7 +126,7 @@ pub async fn app_uninstall(udid: Option<&str>, bundle_id: &str) -> AptResult<()>
     Ok(())
 }
 
-fn extract_xml_plist(der: &[u8]) -> Option<plist::Dictionary> {
+pub(crate) fn extract_xml_plist(der: &[u8]) -> Option<plist::Dictionary> {
     let start_tag = b"<?xml";
     let end_tag = b"</plist>";
     let start = der.windows(start_tag.len()).position(|w| w == start_tag)?;
@@ -134,4 +167,44 @@ pub async fn list_profiles(udid: Option<&str>) -> AptResult<Vec<ProfileInfo>> {
         }
     }
     Ok(out)
+}
+
+pub async fn install_profile(udid: Option<&str>, local_profile_path: &str) -> AptResult<()> {
+    let data = tokio::fs::read(local_profile_path).await?;
+    let (provider, _) = provider_for(udid).await?;
+    let mut client = MisagentClient::connect(&provider).await?;
+    client.install(data).await?;
+    Ok(())
+}
+
+pub async fn remove_profile(udid: Option<&str>, profile_uuid: &str) -> AptResult<()> {
+    let (provider, _) = provider_for(udid).await?;
+    let mut client = MisagentClient::connect(&provider).await?;
+    client.remove(profile_uuid).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_xml_plist_from_cms_wrapper() {
+        let mut sample = vec![0x30u8, 0x82, 0x01, 0x00];
+        sample.extend_from_slice(
+            concat!(
+                "FAKE_DER_PREFIX",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                "<plist version=\"1.0\"><dict>",
+                "<key>UUID</key><string>1111-2222</string>",
+                "<key>Name</key><string>Test Profile</string>",
+                "</dict></plist>",
+                "TRAILING_SIG_BYTES"
+            )
+            .as_bytes(),
+        );
+        let d = extract_xml_plist(&sample).expect("should parse XML plist");
+        assert_eq!(d.get("UUID").and_then(|v| v.as_string()), Some("1111-2222"));
+        assert_eq!(d.get("Name").and_then(|v| v.as_string()), Some("Test Profile"));
+    }
 }
