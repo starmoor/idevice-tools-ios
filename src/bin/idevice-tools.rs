@@ -10,11 +10,18 @@ use idevicetools::inspect::{
     battery_report, diag_ioregistry, diag_mobilegestalt, inspect_device, lockdown_get,
     set_device_name,
 };
+use idevicetools::jit::{jit_enable_app, jit_enable_pid};
+use idevicetools::location::{location_clear, location_set};
 use idevicetools::power::{run_power_action, PowerAction};
+use idevicetools::remote::{
+    display_status, display_stop, display_support_info, hid_drag, hid_tap, pasteboard_get_text,
+    pasteboard_set_text,
+};
 use idevicetools::springboard::{
     get_icon_state, get_orientation, save_app_icon_png, save_wallpaper_png, WallpaperKind,
 };
 use idevicetools::syslog::stream_syslog;
+use idevicetools::tunnel::{ddi_list, ddi_mount_developer, ddi_mount_personalized, ddi_unmount};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -108,6 +115,26 @@ enum Command {
     Devmode {
         #[command(subcommand)]
         action: DevmodeCmd,
+    },
+    /// Developer Disk Image mounting (classic & iOS 17+ personalized via TSS)
+    Ddi {
+        #[command(subcommand)]
+        action: DdiCmd,
+    },
+    /// Enable JIT for an app or running PID over RSD
+    Jit {
+        #[command(subcommand)]
+        action: JitCmd,
+    },
+    /// Simulate GPS location (lockdown <=iOS 16 / RSD DVT iOS 17+)
+    Location {
+        #[command(subcommand)]
+        action: LocationCmd,
+    },
+    /// Remote control over CoreDevice RSD (pasteboard, displayservice, HID)
+    Remote {
+        #[command(subcommand)]
+        action: RemoteCmd,
     },
 }
 
@@ -228,6 +255,74 @@ enum DevmodeCmd {
     Enable,
     /// Show the post-reboot Developer Mode confirmation prompt
     Accept,
+}
+
+#[derive(Subcommand)]
+enum DdiCmd {
+    /// List mounted disk images
+    List,
+    /// Mount a classic Developer Disk Image (iOS <= 16)
+    Mount { dmg: String, signature: String },
+    /// Mount a Personalized Developer Disk Image (iOS 17+) via TSS
+    MountPersonalized {
+        dmg: String,
+        trustcache: String,
+        manifest: String,
+    },
+    /// Unmount a mounted image
+    Unmount {
+        #[arg(default_value = "/Developer")]
+        mount_path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum JitCmd {
+    /// Launch an app by bundle ID and enable JIT
+    App { bundle_id: String },
+    /// Attach to an already running PID and enable JIT
+    Pid { pid: u64 },
+}
+
+#[derive(Subcommand)]
+enum LocationCmd {
+    /// Set simulated GPS coordinates
+    Set {
+        latitude: f64,
+        longitude: f64,
+        /// Seconds to keep iOS 17+ DVT tunnel alive (0 = exit immediately)
+        #[arg(long, default_value_t = 0)]
+        hold: u64,
+    },
+    /// Clear simulated GPS location
+    Clear,
+}
+
+#[derive(Subcommand)]
+enum RemoteCmd {
+    /// Read target device clipboard text
+    PasteboardGet,
+    /// Write text to target device clipboard
+    PasteboardSet { text: String },
+    /// Query CoreDevice displayservice media support info
+    DisplaySupport,
+    /// Query active displayservice media stream status
+    DisplayStatus,
+    /// Stop active displayservice media stream
+    DisplayStop,
+    /// Send a synthetic HID tap (requires active displayservice stream)
+    Tap { x: u16, y: u16 },
+    /// Send a synthetic HID drag gesture
+    Drag {
+        x1: u16,
+        y1: u16,
+        x2: u16,
+        y2: u16,
+        #[arg(long, default_value_t = 10)]
+        steps: u32,
+        #[arg(long, default_value_t = 250)]
+        duration_ms: u64,
+    },
 }
 
 fn fmt_gb(bytes: Option<u64>) -> String {
@@ -581,6 +676,103 @@ async fn main() {
                 }
                 DevmodeCmd::Accept => {
                     run_devmode_action(udid, DevModeAction::Accept).await?;
+                    println!("OK");
+                }
+            },
+            Command::Ddi { action } => match action {
+                DdiCmd::List => {
+                    let items = ddi_list(udid).await?;
+                    println!("{}", serde_json::to_string_pretty(&items)?);
+                }
+                DdiCmd::Mount { dmg, signature } => {
+                    ddi_mount_developer(udid, &dmg, &signature).await?;
+                    println!("OK");
+                }
+                DdiCmd::MountPersonalized {
+                    dmg,
+                    trustcache,
+                    manifest,
+                } => {
+                    ddi_mount_personalized(udid, &dmg, &trustcache, &manifest).await?;
+                    println!("OK");
+                }
+                DdiCmd::Unmount { mount_path } => {
+                    ddi_unmount(udid, &mount_path).await?;
+                    println!("OK");
+                }
+            },
+            Command::Jit { action } => {
+                let res = match action {
+                    JitCmd::App { bundle_id } => jit_enable_app(udid, &bundle_id).await?,
+                    JitCmd::Pid { pid } => jit_enable_pid(udid, pid).await?,
+                };
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!("JIT enabled for PID {}", res.pid);
+                }
+            }
+            Command::Location { action } => match action {
+                LocationCmd::Set {
+                    latitude,
+                    longitude,
+                    hold,
+                } => {
+                    let h = if hold > 0 { Some(hold) } else { None };
+                    let res = location_set(udid, latitude, longitude, h).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!("Location set ({}): {}, {}", res.mode, latitude, longitude);
+                    }
+                }
+                LocationCmd::Clear => {
+                    let res = location_clear(udid).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!("Location cleared ({})", res.mode);
+                    }
+                }
+            },
+            Command::Remote { action } => match action {
+                RemoteCmd::PasteboardGet => {
+                    let pb = pasteboard_get_text(udid).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&pb)?);
+                    } else {
+                        println!("{}", pb.text.unwrap_or_default());
+                    }
+                }
+                RemoteCmd::PasteboardSet { text } => {
+                    pasteboard_set_text(udid, &text).await?;
+                    println!("OK");
+                }
+                RemoteCmd::DisplaySupport => {
+                    let info = display_support_info(udid).await?;
+                    println!("{}", serde_json::to_string_pretty(&info)?);
+                }
+                RemoteCmd::DisplayStatus => {
+                    let st = display_status(udid).await?;
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                }
+                RemoteCmd::DisplayStop => {
+                    display_stop(udid).await?;
+                    println!("OK");
+                }
+                RemoteCmd::Tap { x, y } => {
+                    hid_tap(udid, x, y).await?;
+                    println!("OK");
+                }
+                RemoteCmd::Drag {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    steps,
+                    duration_ms,
+                } => {
+                    hid_drag(udid, x1, y1, x2, y2, steps, duration_ms).await?;
                     println!("OK");
                 }
             },

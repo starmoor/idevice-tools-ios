@@ -130,6 +130,46 @@ idt_err_t idt_devmode_status_json(const char *udid, char **out_json,
 idt_err_t idt_devmode_action(const char *udid, idt_devmode_action_t action,
                              char **out_err);
 
+/* Developer Disk Image (classic <=iOS 16 & personalized iOS 17+ via TSS). */
+idt_err_t idt_ddi_list_json(const char *udid, char **out_json, char **out_err);
+idt_err_t idt_ddi_mount_developer(const char *udid, const char *dmg_path,
+                                  const char *sig_path, char **out_err);
+idt_err_t idt_ddi_mount_personalized(const char *udid, const char *dmg_path,
+                                     const char *trustcache_path,
+                                     const char *manifest_path,
+                                     char **out_err);
+idt_err_t idt_ddi_unmount(const char *udid, const char *mount_path,
+                          char **out_err);
+
+/* JIT enablement over RSD (DVT ProcessControl + debugproxy). */
+idt_err_t idt_jit_enable_app_json(const char *udid, const char *bundle_id,
+                                  char **out_json, char **out_err);
+idt_err_t idt_jit_enable_pid_json(const char *udid, uint64_t pid,
+                                  char **out_json, char **out_err);
+
+/* Simulated GPS location (lockdown <=iOS 16 / RSD DVT iOS 17+). */
+idt_err_t idt_location_set_json(const char *udid, double latitude,
+                                double longitude, uint64_t hold_secs,
+                                char **out_json, char **out_err);
+idt_err_t idt_location_clear_json(const char *udid, char **out_json,
+                                  char **out_err);
+
+/* Remote control (CoreDevice displayservice, HID, pasteboard over RSD). */
+idt_err_t idt_pasteboard_get_json(const char *udid, char **out_json,
+                                  char **out_err);
+idt_err_t idt_pasteboard_set_text(const char *udid, const char *text,
+                                  char **out_err);
+idt_err_t idt_display_support_json(const char *udid, char **out_json,
+                                   char **out_err);
+idt_err_t idt_display_status_json(const char *udid, char **out_json,
+                                  char **out_err);
+idt_err_t idt_display_stop(const char *udid, char **out_err);
+idt_err_t idt_hid_tap(const char *udid, uint16_t x, uint16_t y,
+                      char **out_err);
+idt_err_t idt_hid_drag(const char *udid, uint16_t x1, uint16_t y1,
+                       uint16_t x2, uint16_t y2, uint32_t steps,
+                       uint64_t duration_ms, char **out_err);
+
 /* Live syslog streaming (max_lines == 0 streams until callback returns false). */
 idt_err_t idt_syslog_stream(const char *udid, const char *filter,
                             size_t max_lines, idt_syslog_cb cb, void *userdata,

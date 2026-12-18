@@ -565,6 +565,190 @@ pub unsafe extern "C" fn idt_devmode_action(
     run_unit(crate::devmode::run_devmode_action(cstr_opt(udid), act), out_err)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn idt_ddi_list_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::tunnel::ddi_list(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_ddi_mount_developer(
+    udid: *const c_char,
+    dmg_path: *const c_char,
+    sig_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let (Some(dmg), Some(sig)) = (cstr_opt(dmg_path), cstr_opt(sig_path)) else {
+        return finish_err(IdtError::InvalidArg("dmg_path and sig_path required".into()), out_err);
+    };
+    run_unit(crate::tunnel::ddi_mount_developer(cstr_opt(udid), dmg, sig), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_ddi_mount_personalized(
+    udid: *const c_char,
+    dmg_path: *const c_char,
+    trustcache_path: *const c_char,
+    manifest_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let (Some(dmg), Some(tc), Some(mf)) = (
+        cstr_opt(dmg_path),
+        cstr_opt(trustcache_path),
+        cstr_opt(manifest_path),
+    ) else {
+        return finish_err(
+            IdtError::InvalidArg("dmg_path, trustcache_path, and manifest_path required".into()),
+            out_err,
+        );
+    };
+    run_unit(
+        crate::tunnel::ddi_mount_personalized(cstr_opt(udid), dmg, tc, mf),
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_ddi_unmount(
+    udid: *const c_char,
+    mount_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    let path = cstr_opt(mount_path).unwrap_or("/Developer");
+    run_unit(crate::tunnel::ddi_unmount(cstr_opt(udid), path), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_jit_enable_app_json(
+    udid: *const c_char,
+    bundle_id: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_json);
+    clear_ptr(out_err);
+    let Some(bid) = cstr_opt(bundle_id) else {
+        return finish_err(IdtError::InvalidArg("bundle_id required".into()), out_err);
+    };
+    run_json(crate::jit::jit_enable_app(cstr_opt(udid), bid), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_jit_enable_pid_json(
+    udid: *const c_char,
+    pid: u64,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::jit::jit_enable_pid(cstr_opt(udid), pid), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_location_set_json(
+    udid: *const c_char,
+    latitude: f64,
+    longitude: f64,
+    hold_secs: u64,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    let hold = if hold_secs > 0 { Some(hold_secs) } else { None };
+    run_json(
+        crate::location::location_set(cstr_opt(udid), latitude, longitude, hold),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_location_clear_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::location::location_clear(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_pasteboard_get_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::remote::pasteboard_get_text(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_pasteboard_set_text(
+    udid: *const c_char,
+    text: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(t) = cstr_opt(text) else {
+        return finish_err(IdtError::InvalidArg("text required".into()), out_err);
+    };
+    run_unit(crate::remote::pasteboard_set_text(cstr_opt(udid), t), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_display_support_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::remote::display_support_info(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_display_status_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::remote::display_status(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_display_stop(
+    udid: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_unit(crate::remote::display_stop(cstr_opt(udid)), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_hid_tap(
+    udid: *const c_char,
+    x: u16,
+    y: u16,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_unit(crate::remote::hid_tap(cstr_opt(udid), x, y), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_hid_drag(
+    udid: *const c_char,
+    x1: u16,
+    y1: u16,
+    x2: u16,
+    y2: u16,
+    steps: u32,
+    duration_ms: u64,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_unit(
+        crate::remote::hid_drag(cstr_opt(udid), x1, y1, x2, y2, steps, duration_ms),
+        out_err,
+    )
+}
+
 pub type AptSyslogCb = extern "C" fn(*const c_char, *mut c_void) -> bool;
 
 #[no_mangle]

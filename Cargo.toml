@@ -28,6 +28,17 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "crashreportcopymobile",
     "springboardservices",
     "amfi",
+    "core_device_proxy",
+    "tunnel_tcp_stack",
+    "rsd",
+    "mobile_image_mounter",
+    "tss",
+    "dvt",
+    "debug_proxy",
+    "location_simulation",
+    "core_device",
+    "display_stream",
+    "restore_recovery",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time", "net", "signal"] }
 serde = { version = "1", features = ["derive"] }
