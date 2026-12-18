@@ -14,6 +14,7 @@ use idevicetools::inspect::{
 };
 use idevicetools::jit::{jit_enable_app, jit_enable_pid};
 use idevicetools::location::{location_clear, location_set};
+use idevicetools::notify::{notify_observe, notify_post};
 use idevicetools::power::{run_power_action, PowerAction};
 use idevicetools::process::{ps_kill, ps_launch, ps_list, sysmon_sample};
 use idevicetools::recovery::{enter_recovery, exit_recovery, recovery_command, recovery_info};
@@ -26,6 +27,7 @@ use idevicetools::springboard::{
     get_icon_state, get_orientation, save_app_icon_png, save_wallpaper_png, WallpaperKind,
 };
 use idevicetools::syslog::stream_syslog;
+use idevicetools::trace::{stream_trace, trace_pids};
 use idevicetools::tunnel::{ddi_list, ddi_mount_developer, ddi_mount_personalized, ddi_unmount};
 use clap::{Parser, Subcommand};
 
@@ -169,6 +171,26 @@ enum Command {
     Wifi {
         #[command(subcommand)]
         action: WifiCmd,
+    },
+    /// Stream structured Console OSLog (os_trace_relay)
+    Trace {
+        /// Filter by specific PID
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Substring filter across message/image/subsystem
+        #[arg(long)]
+        grep: Option<String>,
+        /// Stop after N matching lines (0 = unlimited)
+        #[arg(short = 'n', long, default_value_t = 0)]
+        limit: usize,
+        /// List active PIDs instead of streaming logs
+        #[arg(long)]
+        pids: bool,
+    },
+    /// Observe or post Darwin notifications (notification_proxy)
+    Notify {
+        #[command(subcommand)]
+        action: NotifyCmd,
     },
 }
 
@@ -394,6 +416,20 @@ enum WifiCmd {
     Disable,
     /// Export .mobiledevicepairing plist for SideStore / StikDebug / Feather
     ExportPairing { output: String },
+}
+
+#[derive(Subcommand)]
+enum NotifyCmd {
+    /// Observe Darwin notifications (defaults to common app/lock/sync events)
+    Watch {
+        /// Notification names to observe (empty = default set)
+        names: Vec<String>,
+        /// Stop after N events (0 = unlimited)
+        #[arg(short = 'n', long, default_value_t = 0)]
+        limit: usize,
+    },
+    /// Post a Darwin notification to the device
+    Post { name: String },
 }
 
 fn fmt_gb(bytes: Option<u64>) -> String {
@@ -926,6 +962,57 @@ async fn main() {
                 WifiCmd::ExportPairing { output } => {
                     let n = export_pairing_file(udid, &output).await?;
                     println!("Exported {n} bytes -> {output}");
+                }
+            },
+            Command::Trace {
+                pid,
+                grep,
+                limit,
+                pids,
+            } => {
+                if pids {
+                    let list = trace_pids(udid).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else {
+                        for p in list {
+                            println!("{p}");
+                        }
+                    }
+                } else {
+                    stream_trace(udid, pid, grep.as_deref(), limit, |entry| {
+                        if cli.json {
+                            if let Ok(j) = serde_json::to_string(entry) {
+                                println!("{j}");
+                            }
+                        } else {
+                            let sub = entry.subsystem.as_deref().unwrap_or("-");
+                            println!(
+                                "{} [{}] {}({}) [{}]: {}",
+                                entry.timestamp,
+                                entry.level,
+                                entry.image,
+                                entry.pid,
+                                sub,
+                                entry.message
+                            );
+                        }
+                        true
+                    })
+                    .await?;
+                }
+            }
+            Command::Notify { action } => match action {
+                NotifyCmd::Watch { names, limit } => {
+                    notify_observe(udid, &names, limit, |ev| {
+                        println!("{ev}");
+                        true
+                    })
+                    .await?;
+                }
+                NotifyCmd::Post { name } => {
+                    notify_post(udid, &name).await?;
+                    println!("OK");
                 }
             },
         }

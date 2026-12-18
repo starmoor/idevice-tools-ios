@@ -194,6 +194,16 @@ idt_err_t idt_wifi_debug_set(const char *udid, bool enabled, char **out_err);
 idt_err_t idt_pair_export(const char *udid, const char *local_path,
                           char **out_err);
 
+/* Structured OSLog streaming (os_trace_relay) & Darwin notifications (notification_proxy). */
+idt_err_t idt_trace_pids_json(const char *udid, char **out_json, char **out_err);
+idt_err_t idt_trace_stream_json(const char *udid, int64_t pid, const char *filter,
+                                size_t max_lines, idt_syslog_cb cb, void *userdata,
+                                char **out_err);
+idt_err_t idt_notify_post(const char *udid, const char *name, char **out_err);
+idt_err_t idt_notify_observe(const char *udid, const char *names_csv,
+                             size_t max_events, idt_syslog_cb cb, void *userdata,
+                             char **out_err);
+
 /* Live syslog streaming (max_lines == 0 streams until callback returns false). */
 idt_err_t idt_syslog_stream(const char *udid, const char *filter,
                             size_t max_lines, idt_syslog_cb cb, void *userdata,

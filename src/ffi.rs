@@ -862,6 +862,93 @@ pub unsafe extern "C" fn idt_pair_export(
     run_unit(crate::conn::export_pairing_file(cstr_opt(udid), path), out_err)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn idt_trace_pids_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::trace::trace_pids(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_trace_stream_json(
+    udid: *const c_char,
+    pid: i64,
+    filter: *const c_char,
+    max_lines: usize,
+    cb: Option<AptSyslogCb>,
+    userdata: *mut c_void,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(cb) = cb else {
+        return finish_err(IdtError::InvalidArg("null callback".into()), out_err);
+    };
+    let pid_opt = if pid >= 0 { Some(pid as u32) } else { None };
+    let ud = userdata as usize;
+    run_unit(
+        crate::trace::stream_trace(cstr_opt(udid), pid_opt, cstr_opt(filter), max_lines, |entry| {
+            if let Ok(json) = serde_json::to_string(entry) {
+                let clean = json.replace('\0', "");
+                if let Ok(cs) = CString::new(clean) {
+                    return cb(cs.as_ptr(), ud as *mut c_void);
+                }
+            }
+            true
+        }),
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_notify_post(
+    udid: *const c_char,
+    name: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(n) = cstr_opt(name) else {
+        return finish_err(IdtError::InvalidArg("name required".into()), out_err);
+    };
+    run_unit(crate::notify::notify_post(cstr_opt(udid), n), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_notify_observe(
+    udid: *const c_char,
+    names_csv: *const c_char,
+    max_events: usize,
+    cb: Option<AptSyslogCb>,
+    userdata: *mut c_void,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(cb) = cb else {
+        return finish_err(IdtError::InvalidArg("null callback".into()), out_err);
+    };
+    let names: Vec<String> = cstr_opt(names_csv)
+        .map(|s| {
+            s.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let ud = userdata as usize;
+    run_unit(
+        crate::notify::notify_observe(cstr_opt(udid), &names, max_events, |ev| {
+            let clean = ev.replace('\0', "");
+            if let Ok(cs) = CString::new(clean) {
+                cb(cs.as_ptr(), ud as *mut c_void)
+            } else {
+                true
+            }
+        }),
+        out_err,
+    )
+}
+
 pub type AptSyslogCb = extern "C" fn(*const c_char, *mut c_void) -> bool;
 
 #[no_mangle]
