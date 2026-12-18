@@ -27,6 +27,7 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "syslog_relay",
     "crashreportcopymobile",
     "springboardservices",
+    "amfi",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time", "net", "signal"] }
 serde = { version = "1", features = ["derive"] }

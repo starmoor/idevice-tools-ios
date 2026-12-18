@@ -32,6 +32,12 @@ typedef enum {
     IDT_WALLPAPER_LOCK = 1,
 } idt_wallpaper_kind_t;
 
+typedef enum {
+    IDT_DEVMODE_REVEAL = 0,
+    IDT_DEVMODE_ENABLE = 1,
+    IDT_DEVMODE_ACCEPT = 2,
+} idt_devmode_action_t;
+
 /* Return false from callback to stop streaming early. */
 typedef bool (*idt_syslog_cb)(const char *line, void *userdata);
 
@@ -117,6 +123,12 @@ idt_err_t idt_sb_icon_state_json(const char *udid, char **out_json,
 /* Power & recovery actions. */
 idt_err_t idt_power_action(const char *udid, idt_power_action_t action,
                            char **out_err);
+
+/* Developer mode (AMFI over lockdownd). */
+idt_err_t idt_devmode_status_json(const char *udid, char **out_json,
+                                  char **out_err);
+idt_err_t idt_devmode_action(const char *udid, idt_devmode_action_t action,
+                             char **out_err);
 
 /* Live syslog streaming (max_lines == 0 streams until callback returns false). */
 idt_err_t idt_syslog_stream(const char *udid, const char *filter,

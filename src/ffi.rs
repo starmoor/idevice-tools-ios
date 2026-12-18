@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use serde::Serialize;
 
+use crate::devmode::DevModeAction;
 use crate::error::{IdtError, IdtResult};
 use crate::fs::FsScope;
 use crate::power::PowerAction;
@@ -532,6 +533,36 @@ pub unsafe extern "C" fn idt_power_action(
         }
     };
     run_unit(crate::power::run_power_action(cstr_opt(udid), act), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_devmode_status_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::devmode::devmode_status(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_devmode_action(
+    udid: *const c_char,
+    action: c_int,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let act = match action {
+        0 => DevModeAction::Reveal,
+        1 => DevModeAction::Enable,
+        2 => DevModeAction::Accept,
+        _ => {
+            return finish_err(
+                IdtError::InvalidArg(format!("unknown devmode action {action}")),
+                out_err,
+            )
+        }
+    };
+    run_unit(crate::devmode::run_devmode_action(cstr_opt(udid), act), out_err)
 }
 
 pub type AptSyslogCb = extern "C" fn(*const c_char, *mut c_void) -> bool;

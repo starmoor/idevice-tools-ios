@@ -3,6 +3,7 @@ use idevicetools::app::{
 };
 use idevicetools::conn::{list_devices, pair_device, unpair_device};
 use idevicetools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
+use idevicetools::devmode::{devmode_status, run_devmode_action, DevModeAction};
 use idevicetools::forward::forward_port;
 use idevicetools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rename, fs_rm, fs_stat, FsScope};
 use idevicetools::inspect::{
@@ -102,6 +103,11 @@ enum Command {
     Power {
         #[command(subcommand)]
         action: PowerCmd,
+    },
+    /// Developer Mode controls via AMFI
+    Devmode {
+        #[command(subcommand)]
+        action: DevmodeCmd,
     },
 }
 
@@ -210,6 +216,18 @@ enum PowerCmd {
     Shutdown,
     Sleep,
     Recovery,
+}
+
+#[derive(Subcommand)]
+enum DevmodeCmd {
+    /// Query whether Developer Mode is enabled
+    Status,
+    /// Reveal the Developer Mode toggle in Settings -> Privacy & Security
+    Reveal,
+    /// Enable Developer Mode (triggers a reboot on iOS)
+    Enable,
+    /// Show the post-reboot Developer Mode confirmation prompt
+    Accept,
 }
 
 fn fmt_gb(bytes: Option<u64>) -> String {
@@ -544,6 +562,28 @@ async fn main() {
                 run_power_action(udid, act).await?;
                 println!("OK");
             }
+            Command::Devmode { action } => match action {
+                DevmodeCmd::Status => {
+                    let status = devmode_status(udid).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&status)?);
+                    } else {
+                        println!("{}", if status.enabled { "enabled" } else { "disabled" });
+                    }
+                }
+                DevmodeCmd::Reveal => {
+                    run_devmode_action(udid, DevModeAction::Reveal).await?;
+                    println!("OK");
+                }
+                DevmodeCmd::Enable => {
+                    run_devmode_action(udid, DevModeAction::Enable).await?;
+                    println!("OK");
+                }
+                DevmodeCmd::Accept => {
+                    run_devmode_action(udid, DevModeAction::Accept).await?;
+                    println!("OK");
+                }
+            },
         }
         Ok(())
     }

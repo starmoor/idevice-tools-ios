@@ -1,6 +1,7 @@
 pub mod app;
 pub mod conn;
 pub mod crash;
+pub mod devmode;
 pub mod error;
 pub mod ffi;
 pub mod forward;
