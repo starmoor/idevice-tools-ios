@@ -13,6 +13,7 @@ use idevicetools::inspect::{
 use idevicetools::jit::{jit_enable_app, jit_enable_pid};
 use idevicetools::location::{location_clear, location_set};
 use idevicetools::power::{run_power_action, PowerAction};
+use idevicetools::recovery::{enter_recovery, exit_recovery, recovery_command, recovery_info};
 use idevicetools::remote::{
     display_status, display_stop, display_support_info, hid_drag, hid_tap, pasteboard_get_text,
     pasteboard_set_text,
@@ -135,6 +136,11 @@ enum Command {
     Remote {
         #[command(subcommand)]
         action: RemoteCmd,
+    },
+    /// Recovery / DFU mode controls (exit recovery, query iBoot info, send command)
+    Recovery {
+        #[command(subcommand)]
+        action: RecoveryCmd,
     },
 }
 
@@ -323,6 +329,18 @@ enum RemoteCmd {
         #[arg(long, default_value_t = 250)]
         duration_ms: u64,
     },
+}
+
+#[derive(Subcommand)]
+enum RecoveryCmd {
+    /// Put a paired normal-mode device into Recovery mode
+    Enter,
+    /// Query Recovery / DFU device info (ECID, CPID, BDID, mode) over raw USB
+    Info,
+    /// Set auto-boot=true and reboot a Recovery-mode device back to iOS
+    Exit,
+    /// Send a raw iBoot command to a Recovery-mode device
+    Cmd { command: String },
 }
 
 fn fmt_gb(bytes: Option<u64>) -> String {
@@ -773,6 +791,37 @@ async fn main() {
                     duration_ms,
                 } => {
                     hid_drag(udid, x1, y1, x2, y2, steps, duration_ms).await?;
+                    println!("OK");
+                }
+            },
+            Command::Recovery { action } => match action {
+                RecoveryCmd::Enter => {
+                    enter_recovery(udid).await?;
+                    println!("OK");
+                }
+                RecoveryCmd::Info => {
+                    let info = recovery_info().await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&info)?);
+                    } else {
+                        println!("Mode: {}", info.mode);
+                        if let Some(ecid) = info.ecid {
+                            println!("ECID: 0x{ecid:X}");
+                        }
+                        if let Some(cpid) = info.cpid {
+                            println!("CPID: 0x{cpid:X}");
+                        }
+                        if let Some(bdid) = info.bdid {
+                            println!("BDID: 0x{bdid:X}");
+                        }
+                    }
+                }
+                RecoveryCmd::Exit => {
+                    exit_recovery().await?;
+                    println!("OK");
+                }
+                RecoveryCmd::Cmd { command } => {
+                    recovery_command(&command).await?;
                     println!("OK");
                 }
             },

@@ -633,6 +633,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "idevice",
+ "libc",
  "plist",
  "serde",
  "serde_json",

@@ -170,6 +170,11 @@ idt_err_t idt_hid_drag(const char *udid, uint16_t x1, uint16_t y1,
                        uint16_t x2, uint16_t y2, uint32_t steps,
                        uint64_t duration_ms, char **out_err);
 
+/* Recovery / DFU mode over raw USB (dynamically loads libusb-1.0.0.dylib). */
+idt_err_t idt_recovery_info_json(char **out_json, char **out_err);
+idt_err_t idt_recovery_exit(char **out_err);
+idt_err_t idt_recovery_cmd(const char *command, char **out_err);
+
 /* Live syslog streaming (max_lines == 0 streams until callback returns false). */
 idt_err_t idt_syslog_stream(const char *udid, const char *filter,
                             size_t max_lines, idt_syslog_cb cb, void *userdata,

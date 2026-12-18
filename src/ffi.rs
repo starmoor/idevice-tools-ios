@@ -749,6 +749,31 @@ pub unsafe extern "C" fn idt_hid_drag(
     )
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn idt_recovery_info_json(
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::recovery::recovery_info(), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_recovery_exit(out_err: *mut *mut c_char) -> c_int {
+    run_unit(crate::recovery::exit_recovery(), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_recovery_cmd(
+    command: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(cmd) = cstr_opt(command) else {
+        return finish_err(IdtError::InvalidArg("command required".into()), out_err);
+    };
+    run_unit(crate::recovery::recovery_command(cmd), out_err)
+}
+
 pub type AptSyslogCb = extern "C" fn(*const c_char, *mut c_void) -> bool;
 
 #[no_mangle]
