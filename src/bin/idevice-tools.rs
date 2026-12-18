@@ -19,8 +19,8 @@ use idevicetools::power::{run_power_action, PowerAction};
 use idevicetools::process::{ps_kill, ps_launch, ps_list, sysmon_sample};
 use idevicetools::recovery::{enter_recovery, exit_recovery, recovery_command, recovery_info};
 use idevicetools::remote::{
-    display_status, display_stop, display_stream_hevc, display_support_info, hid_drag, hid_tap,
-    pasteboard_get_text,
+    display_status, display_stop, display_stream_hevc, display_stream_hevc_remote,
+    display_support_info, hid_drag, hid_tap, pasteboard_get_text,
     pasteboard_set_text,
 };
 use idevicetools::screenshot::save_screenshot;
@@ -29,7 +29,9 @@ use idevicetools::springboard::{
 };
 use idevicetools::syslog::stream_syslog;
 use idevicetools::trace::{stream_trace, trace_pids};
-use idevicetools::tunnel::{ddi_list, ddi_mount_developer, ddi_mount_personalized, ddi_unmount};
+use idevicetools::tunnel::{
+    ddi_list, ddi_mount_developer, ddi_mount_personalized, ddi_unmount, remote_pair_usb,
+};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -369,6 +371,30 @@ enum RemoteCmd {
     DisplayStop,
     /// Stream Annex-B HEVC video from target display to a local file
     DisplayStream {
+        /// Output .h265 file path (use "-" to discard frames and only print stats)
+        out: String,
+        /// Display ID to mirror (default: 1 = primary display)
+        #[arg(long, default_value_t = 1)]
+        display_id: i64,
+        /// Stop automatically after N seconds (0 = stream until Ctrl-C)
+        #[arg(short = 't', long, default_value_t = 5)]
+        seconds: u64,
+    },
+    /// Pair with an iOS/iPadOS device over USB to create a remote_pairing file for Wi-Fi/Tailscale
+    PairUsb {
+        /// Output path for the remote pairing file
+        pairing_file: String,
+    },
+    /// Stream Annex-B HEVC video over TCP/IP (Wi-Fi LAN or Tailscale) via remote_pairing
+    DisplayStreamRemote {
+        /// Target IP address (e.g. 192.168.2.32 or Tailscale 100.x.y.z)
+        host: String,
+        /// Target _remotepairing._tcp port (typically 49152)
+        #[arg(long, default_value_t = 49152)]
+        port: u16,
+        /// Path to remote pairing record file (created on first pair)
+        #[arg(long)]
+        pairing_file: String,
         /// Output .h265 file path (use "-" to discard frames and only print stats)
         out: String,
         /// Display ID to mirror (default: 1 = primary display)
@@ -903,6 +929,58 @@ async fn main() {
                         }
                         true
                     })
+                    .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&stats)?);
+                    } else {
+                        println!(
+                            "rtp={} rtcp={} chunks={} bytes={} sps_pps={}",
+                            stats.rtp_packets,
+                            stats.rtcp_packets,
+                            stats.hevc_chunks,
+                            stats.hevc_bytes,
+                            stats.has_parameter_sets
+                        );
+                    }
+                }
+                RemoteCmd::PairUsb { pairing_file } => {
+                    remote_pair_usb(udid, &pairing_file, "iMirror").await?;
+                    println!("OK");
+                }
+                RemoteCmd::DisplayStreamRemote {
+                    host,
+                    port,
+                    pairing_file,
+                    out,
+                    display_id,
+                    seconds,
+                } => {
+                    use std::io::Write;
+                    let mut file = if out == "-" {
+                        None
+                    } else {
+                        Some(std::fs::File::create(&out)?)
+                    };
+                    let max_dur = if seconds == 0 {
+                        None
+                    } else {
+                        Some(std::time::Duration::from_secs(seconds))
+                    };
+                    let stats = display_stream_hevc_remote(
+                        &host,
+                        port,
+                        &pairing_file,
+                        display_id,
+                        max_dur,
+                        |chunk| {
+                            if let Some(ref mut f) = file {
+                                if f.write_all(chunk).is_err() {
+                                    return false;
+                                }
+                            }
+                            true
+                        },
+                    )
                     .await?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&stats)?);

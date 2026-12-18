@@ -42,6 +42,7 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "location_simulation",
     "core_device",
     "display_stream",
+    "remote_pairing",
     "restore_recovery",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time", "net", "signal"] }

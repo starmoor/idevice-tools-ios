@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::time::{Duration, Instant};
 
 use crate::error::IdtResult;
-use crate::tunnel::open_rsd_tunnel;
+use crate::tunnel::{open_rsd_tunnel, open_rsd_tunnel_remote, RsdTunnel};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PasteboardText {
@@ -91,10 +91,39 @@ pub struct DisplayStreamStats {
     pub has_parameter_sets: bool,
 }
 
-/// Streams Annex-B HEVC video from the target device over CoreDevice `displayservice`.
+/// Streams Annex-B HEVC video from the target device over USB CoreDevice `displayservice`.
 /// Invokes `on_chunk` for each reassembled Annex-B HEVC chunk; return `false` to stop.
 pub async fn display_stream_hevc<F>(
     udid: Option<&str>,
+    display_id: i64,
+    max_duration: Option<Duration>,
+    on_chunk: F,
+) -> IdtResult<DisplayStreamStats>
+where
+    F: FnMut(&[u8]) -> bool,
+{
+    let tunnel = open_rsd_tunnel(udid).await?;
+    display_stream_hevc_over_tunnel(tunnel, display_id, max_duration, on_chunk).await
+}
+
+/// Streams Annex-B HEVC video over TCP/IP (Wi-Fi LAN or Tailscale) using `remote_pairing`.
+pub async fn display_stream_hevc_remote<F>(
+    host: &str,
+    port: u16,
+    pairing_file: &str,
+    display_id: i64,
+    max_duration: Option<Duration>,
+    on_chunk: F,
+) -> IdtResult<DisplayStreamStats>
+where
+    F: FnMut(&[u8]) -> bool,
+{
+    let tunnel = open_rsd_tunnel_remote(host, port, pairing_file, "iMirror").await?;
+    display_stream_hevc_over_tunnel(tunnel, display_id, max_duration, on_chunk).await
+}
+
+pub async fn display_stream_hevc_over_tunnel<F>(
+    mut tunnel: RsdTunnel,
     display_id: i64,
     max_duration: Option<Duration>,
     mut on_chunk: F,
@@ -102,7 +131,6 @@ pub async fn display_stream_hevc<F>(
 where
     F: FnMut(&[u8]) -> bool,
 {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
     let mut disp: DisplayServiceClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
 
     let support = disp.get_media_support_info().await?;

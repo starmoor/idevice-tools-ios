@@ -2,6 +2,10 @@ use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::lockdown::LockdownClient;
 use idevice::mobile_image_mounter::ImageMounter;
 use idevice::provider::RsdProvider;
+use idevice::remote_pairing::{
+    connect_tls_psk_tunnel_native, RemotePairingClient, RemotePairingLockdownService,
+    RpPairingFile, RpPairingSocket,
+};
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::handle::AdapterHandle;
 use idevice::{IdeviceService, RsdService};
@@ -32,6 +36,94 @@ pub async fn open_rsd_tunnel(udid: Option<&str>) -> IdtResult<RsdTunnel> {
     let mut adapter = proxy.create_software_tunnel()?.to_async_handle();
     let stream = adapter.connect_to_service_port(rsd_port).await?;
     let handshake = RsdHandshake::new(stream).await?;
+    Ok(RsdTunnel {
+        adapter,
+        handshake,
+        rsd_port,
+    })
+}
+
+/// Pairs with an iOS/iPadOS device over USB lockdown (`com.apple.dt.remotepairingdeviced.lockdown`)
+/// and saves the `RpPairingFile` for subsequent Wi-Fi / Tailscale remote connections.
+pub async fn remote_pair_usb(
+    udid: Option<&str>,
+    pairing_file_path: &str,
+    hostname: &str,
+) -> IdtResult<()> {
+    let (provider, _) = provider_for(udid).await?;
+    let svc = RemotePairingLockdownService::connect(&provider).await?;
+    let mut rp = svc.into_client(hostname)?;
+    let mut pairing_file = RpPairingFile::generate(hostname);
+    rp.connect(&mut pairing_file, || async { "000000".to_string() })
+        .await?;
+    if let Some(parent) = std::path::Path::new(pairing_file_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+    }
+    pairing_file.write_to_file(pairing_file_path).await?;
+    Ok(())
+}
+
+/// Opens a pure-userspace CoreDevice RSD tunnel over TCP/IP (Wi-Fi LAN or Tailscale)
+/// using `remote_pairing` + native TLS-PSK (no OpenSSL, no kernel utun required).
+pub async fn open_rsd_tunnel_remote(
+    host: &str,
+    port: u16,
+    pairing_file_path: &str,
+    hostname: &str,
+) -> IdtResult<RsdTunnel> {
+    let mut pairing_file = if tokio::fs::try_exists(pairing_file_path)
+        .await
+        .unwrap_or(false)
+    {
+        RpPairingFile::read_from_file(pairing_file_path).await?
+    } else {
+        RpPairingFile::generate(hostname)
+    };
+
+    let addr = format!("{host}:{port}");
+    let stream = tokio::net::TcpStream::connect(&addr).await?;
+    let mut rp = RemotePairingClient::new(RpPairingSocket::new(stream), hostname);
+    rp.connect(&mut pairing_file, || async {
+        eprint!("Enter PIN shown on device: ");
+        let mut pin = String::new();
+        let _ = std::io::stdin().read_line(&mut pin);
+        pin.trim().to_string()
+    })
+    .await?;
+
+    if let Some(parent) = std::path::Path::new(pairing_file_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+    }
+    pairing_file.write_to_file(pairing_file_path).await?;
+
+    let tunnel_port = rp.create_tcp_listener().await?;
+    let tunnel_addr = format!("{host}:{tunnel_port}");
+    let tunnel_stream = tokio::net::TcpStream::connect(&tunnel_addr).await?;
+    let cd_tunnel = connect_tls_psk_tunnel_native(tunnel_stream, rp.encryption_key()).await?;
+
+    let our_ip = cd_tunnel
+        .info
+        .client_address
+        .parse::<std::net::IpAddr>()
+        .map_err(|e| IdtError::Internal(format!("invalid client_address: {e}")))?;
+    let their_ip = cd_tunnel
+        .info
+        .server_address
+        .parse::<std::net::IpAddr>()
+        .map_err(|e| IdtError::Internal(format!("invalid server_address: {e}")))?;
+    let rsd_port = cd_tunnel.info.server_rsd_port;
+    let mtu = cd_tunnel.info.mtu as usize;
+    let inner: Box<dyn idevice::ReadWrite> = Box::new(cd_tunnel.into_inner());
+    let mut raw_adapter = idevice::tcp::adapter::Adapter::new(Box::new(inner), our_ip, their_ip);
+    raw_adapter.set_mss(mtu.saturating_sub(60));
+    let mut adapter = raw_adapter.to_async_handle();
+    let rsd_stream = adapter.connect_to_service_port(rsd_port).await?;
+    let handshake = RsdHandshake::new(rsd_stream).await?;
+
     Ok(RsdTunnel {
         adapter,
         handshake,
