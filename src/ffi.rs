@@ -722,6 +722,39 @@ pub unsafe extern "C" fn idt_display_stop(
     run_unit(crate::remote::display_stop(cstr_opt(udid)), out_err)
 }
 
+/// Callback invoked for each Annex-B HEVC chunk. Return non-zero to continue, 0 to stop.
+pub type IdtDisplayFrameCb =
+    Option<unsafe extern "C" fn(data: *const u8, len: usize, user_data: *mut c_void) -> c_int>;
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_display_stream_hevc(
+    udid: *const c_char,
+    display_id: i64,
+    max_seconds: u32,
+    cb: IdtDisplayFrameCb,
+    user_data: *mut c_void,
+    out_stats_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    let max_dur = if max_seconds == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_secs(max_seconds as u64))
+    };
+    let ud = user_data as usize;
+    run_json(
+        crate::remote::display_stream_hevc(cstr_opt(udid), display_id, max_dur, move |chunk| {
+            if let Some(f) = cb {
+                unsafe { f(chunk.as_ptr(), chunk.len(), ud as *mut c_void) != 0 }
+            } else {
+                true
+            }
+        }),
+        out_stats_json,
+        out_err,
+    )
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn idt_hid_tap(
     udid: *const c_char,

@@ -19,7 +19,8 @@ use idevicetools::power::{run_power_action, PowerAction};
 use idevicetools::process::{ps_kill, ps_launch, ps_list, sysmon_sample};
 use idevicetools::recovery::{enter_recovery, exit_recovery, recovery_command, recovery_info};
 use idevicetools::remote::{
-    display_status, display_stop, display_support_info, hid_drag, hid_tap, pasteboard_get_text,
+    display_status, display_stop, display_stream_hevc, display_support_info, hid_drag, hid_tap,
+    pasteboard_get_text,
     pasteboard_set_text,
 };
 use idevicetools::screenshot::save_screenshot;
@@ -366,6 +367,17 @@ enum RemoteCmd {
     DisplayStatus,
     /// Stop active displayservice media stream
     DisplayStop,
+    /// Stream Annex-B HEVC video from target display to a local file
+    DisplayStream {
+        /// Output .h265 file path (use "-" to discard frames and only print stats)
+        out: String,
+        /// Display ID to mirror (default: 1 = primary display)
+        #[arg(long, default_value_t = 1)]
+        display_id: i64,
+        /// Stop automatically after N seconds (0 = stream until Ctrl-C)
+        #[arg(short = 't', long, default_value_t = 5)]
+        seconds: u64,
+    },
     /// Send a synthetic HID tap (requires active displayservice stream)
     Tap { x: u16, y: u16 },
     /// Send a synthetic HID drag gesture
@@ -866,6 +878,44 @@ async fn main() {
                 RemoteCmd::DisplayStop => {
                     display_stop(udid).await?;
                     println!("OK");
+                }
+                RemoteCmd::DisplayStream {
+                    out,
+                    display_id,
+                    seconds,
+                } => {
+                    use std::io::Write;
+                    let mut file = if out == "-" {
+                        None
+                    } else {
+                        Some(std::fs::File::create(&out)?)
+                    };
+                    let max_dur = if seconds == 0 {
+                        None
+                    } else {
+                        Some(std::time::Duration::from_secs(seconds))
+                    };
+                    let stats = display_stream_hevc(udid, display_id, max_dur, |chunk| {
+                        if let Some(ref mut f) = file {
+                            if f.write_all(chunk).is_err() {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&stats)?);
+                    } else {
+                        println!(
+                            "rtp={} rtcp={} chunks={} bytes={} sps_pps={}",
+                            stats.rtp_packets,
+                            stats.rtcp_packets,
+                            stats.hevc_chunks,
+                            stats.hevc_bytes,
+                            stats.has_parameter_sets
+                        );
+                    }
                 }
                 RemoteCmd::Tap { x, y } => {
                     hid_tap(udid, x, y).await?;

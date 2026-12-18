@@ -164,6 +164,16 @@ idt_err_t idt_display_support_json(const char *udid, char **out_json,
 idt_err_t idt_display_status_json(const char *udid, char **out_json,
                                   char **out_err);
 idt_err_t idt_display_stop(const char *udid, char **out_err);
+
+typedef int (*idt_display_frame_cb_t)(const uint8_t *data, size_t len,
+                                      void *user_data);
+
+/* Streams Annex-B HEVC video over CoreDevice displayservice.
+ * max_seconds == 0 streams until callback returns 0. */
+idt_err_t idt_display_stream_hevc(const char *udid, int64_t display_id,
+                                  uint32_t max_seconds,
+                                  idt_display_frame_cb_t cb, void *user_data,
+                                  char **out_stats_json, char **out_err);
 idt_err_t idt_hid_tap(const char *udid, uint16_t x, uint16_t y,
                       char **out_err);
 idt_err_t idt_hid_drag(const char *udid, uint16_t x1, uint16_t y1,
