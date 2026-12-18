@@ -1,5 +1,5 @@
 use idevice::lockdown::LockdownClient;
-use idevice::provider::UsbmuxdProvider;
+use idevice::provider::{IdeviceProvider, UsbmuxdProvider};
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice};
 use idevice::IdeviceService;
 use serde::Serialize;
@@ -194,7 +194,9 @@ pub async fn unpair_device(udid: Option<&str>) -> IdtResult<String> {
 /// (domain: com.apple.mobile.wireless_lockdown).
 pub async fn set_wifi_debugging(udid: Option<&str>, enabled: bool) -> IdtResult<()> {
     let (provider, _) = provider_for(udid).await?;
+    let pf = provider.get_pairing_file().await?;
     let mut lc = LockdownClient::connect(&provider).await?;
+    lc.start_session(&pf).await?;
     lc.set_value(
         "EnableWifiConnections",
         plist::Value::Boolean(enabled),
