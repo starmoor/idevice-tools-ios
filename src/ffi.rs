@@ -774,6 +774,94 @@ pub unsafe extern "C" fn idt_recovery_cmd(
     run_unit(crate::recovery::recovery_command(cmd), out_err)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn idt_ps_list_json(
+    udid: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(crate::process::ps_list(cstr_opt(udid)), out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_ps_launch_json(
+    udid: *const c_char,
+    bundle_id: *const c_char,
+    kill_existing: bool,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_json);
+    clear_ptr(out_err);
+    let Some(bid) = cstr_opt(bundle_id) else {
+        return finish_err(IdtError::InvalidArg("bundle_id required".into()), out_err);
+    };
+    run_json(
+        crate::process::ps_launch(cstr_opt(udid), bid, kill_existing),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_ps_kill(
+    udid: *const c_char,
+    pid: u64,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_unit(crate::process::ps_kill(cstr_opt(udid), pid), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_sysmon_sample_json(
+    udid: *const c_char,
+    interval_ms: u32,
+    count: usize,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::process::sysmon_sample(cstr_opt(udid), interval_ms, count),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_screenshot_save(
+    udid: *const c_char,
+    local_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(path) = cstr_opt(local_path) else {
+        return finish_err(IdtError::InvalidArg("local_path required".into()), out_err);
+    };
+    run_unit(crate::screenshot::save_screenshot(cstr_opt(udid), path), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_wifi_debug_set(
+    udid: *const c_char,
+    enabled: bool,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_unit(crate::conn::set_wifi_debugging(cstr_opt(udid), enabled), out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_pair_export(
+    udid: *const c_char,
+    local_path: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(path) = cstr_opt(local_path) else {
+        return finish_err(IdtError::InvalidArg("local_path required".into()), out_err);
+    };
+    run_unit(crate::conn::export_pairing_file(cstr_opt(udid), path), out_err)
+}
+
 pub type AptSyslogCb = extern "C" fn(*const c_char, *mut c_void) -> bool;
 
 #[no_mangle]

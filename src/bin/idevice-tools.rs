@@ -1,7 +1,9 @@
 use idevicetools::app::{
     app_install, app_list, app_uninstall, install_profile, list_profiles, remove_profile,
 };
-use idevicetools::conn::{list_devices, pair_device, unpair_device};
+use idevicetools::conn::{
+    export_pairing_file, list_devices, pair_device, set_wifi_debugging, unpair_device,
+};
 use idevicetools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
 use idevicetools::devmode::{devmode_status, run_devmode_action, DevModeAction};
 use idevicetools::forward::forward_port;
@@ -13,11 +15,13 @@ use idevicetools::inspect::{
 use idevicetools::jit::{jit_enable_app, jit_enable_pid};
 use idevicetools::location::{location_clear, location_set};
 use idevicetools::power::{run_power_action, PowerAction};
+use idevicetools::process::{ps_kill, ps_launch, ps_list, sysmon_sample};
 use idevicetools::recovery::{enter_recovery, exit_recovery, recovery_command, recovery_info};
 use idevicetools::remote::{
     display_status, display_stop, display_support_info, hid_drag, hid_tap, pasteboard_get_text,
     pasteboard_set_text,
 };
+use idevicetools::screenshot::save_screenshot;
 use idevicetools::springboard::{
     get_icon_state, get_orientation, save_app_icon_png, save_wallpaper_png, WallpaperKind,
 };
@@ -141,6 +145,30 @@ enum Command {
     Recovery {
         #[command(subcommand)]
         action: RecoveryCmd,
+    },
+    /// Process management (list, launch, kill) via DVT RSD
+    Ps {
+        #[command(subcommand)]
+        action: PsCmd,
+    },
+    /// Sample CPU/memory/process metrics via DVT sysmontap
+    Sysmon {
+        /// Sampling interval in milliseconds
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u32,
+        /// Number of samples to collect
+        #[arg(short = 'n', long, default_value_t = 1)]
+        count: usize,
+    },
+    /// Capture a lossless screenshot to a local file
+    Screenshot {
+        /// Output image path (e.g. screen.png)
+        output: String,
+    },
+    /// Toggle wireless debugging or export .mobiledevicepairing file
+    Wifi {
+        #[command(subcommand)]
+        action: WifiCmd,
     },
 }
 
@@ -341,6 +369,31 @@ enum RecoveryCmd {
     Exit,
     /// Send a raw iBoot command to a Recovery-mode device
     Cmd { command: String },
+}
+
+#[derive(Subcommand)]
+enum PsCmd {
+    /// List running processes
+    List,
+    /// Launch an app by bundle ID
+    Launch {
+        bundle_id: String,
+        /// Kill existing instance before launching
+        #[arg(long)]
+        kill_existing: bool,
+    },
+    /// Kill a running process by PID
+    Kill { pid: u64 },
+}
+
+#[derive(Subcommand)]
+enum WifiCmd {
+    /// Enable wireless debugging / Wi-Fi connections via lockdownd
+    Enable,
+    /// Disable wireless debugging / Wi-Fi connections via lockdownd
+    Disable,
+    /// Export .mobiledevicepairing plist for SideStore / StikDebug / Feather
+    ExportPairing { output: String },
 }
 
 fn fmt_gb(bytes: Option<u64>) -> String {
@@ -823,6 +876,56 @@ async fn main() {
                 RecoveryCmd::Cmd { command } => {
                     recovery_command(&command).await?;
                     println!("OK");
+                }
+            },
+            Command::Ps { action } => match action {
+                PsCmd::List => {
+                    let procs = ps_list(udid).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&procs)?);
+                    } else {
+                        for p in procs {
+                            let tag = if p.is_application { "[app]" } else { "     " };
+                            println!("{:>6}  {}  {}", p.pid, tag, p.name);
+                        }
+                    }
+                }
+                PsCmd::Launch {
+                    bundle_id,
+                    kill_existing,
+                } => {
+                    let res = ps_launch(udid, &bundle_id, kill_existing).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!("Launched {} (PID {})", res.bundle_id, res.pid);
+                    }
+                }
+                PsCmd::Kill { pid } => {
+                    ps_kill(udid, pid).await?;
+                    println!("OK");
+                }
+            },
+            Command::Sysmon { interval_ms, count } => {
+                let samples = sysmon_sample(udid, interval_ms, count).await?;
+                println!("{}", serde_json::to_string_pretty(&samples)?);
+            }
+            Command::Screenshot { output } => {
+                let n = save_screenshot(udid, &output).await?;
+                println!("Saved {n} bytes -> {output}");
+            }
+            Command::Wifi { action } => match action {
+                WifiCmd::Enable => {
+                    set_wifi_debugging(udid, true).await?;
+                    println!("OK");
+                }
+                WifiCmd::Disable => {
+                    set_wifi_debugging(udid, false).await?;
+                    println!("OK");
+                }
+                WifiCmd::ExportPairing { output } => {
+                    let n = export_pairing_file(udid, &output).await?;
+                    println!("Exported {n} bytes -> {output}");
                 }
             },
         }

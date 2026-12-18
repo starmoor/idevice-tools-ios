@@ -189,3 +189,45 @@ pub async fn unpair_device(udid: Option<&str>) -> IdtResult<String> {
 
     Ok(udid_str)
 }
+
+/// Enables or disables wireless debugging / Wi-Fi connections via lockdownd
+/// (domain: com.apple.mobile.wireless_lockdown).
+pub async fn set_wifi_debugging(udid: Option<&str>, enabled: bool) -> IdtResult<()> {
+    let (provider, _) = provider_for(udid).await?;
+    let mut lc = LockdownClient::connect(&provider).await?;
+    lc.set_value(
+        "EnableWifiConnections",
+        plist::Value::Boolean(enabled),
+        Some("com.apple.mobile.wireless_lockdown"),
+    )
+    .await?;
+    let _ = lc
+        .set_value(
+            "EnableWifiDebugging",
+            plist::Value::Boolean(enabled),
+            Some("com.apple.mobile.wireless_lockdown"),
+        )
+        .await;
+    Ok(())
+}
+
+/// Exports the usbmuxd pairing record for the target device as a .mobiledevicepairing XML plist
+/// (with UDID populated), suitable for SideStore / StikDebug / LiveContainer / Feather.
+pub async fn export_pairing_file(udid: Option<&str>, output_path: &str) -> IdtResult<usize> {
+    let (dev, _) = resolve_device(udid).await?;
+    let udid_str = dev.udid.clone();
+
+    let (mut mux, _) = connect_usbmuxd().await?;
+    let mut pf = mux
+        .get_pair_record(&udid_str)
+        .await
+        .map_err(|e| IdtError::Pairing(e.to_string()))?;
+    if pf.udid.is_none() {
+        pf.udid = Some(udid_str);
+    }
+    let bytes = pf
+        .serialize()
+        .map_err(|e| IdtError::Pairing(e.to_string()))?;
+    tokio::fs::write(output_path, &bytes).await?;
+    Ok(bytes.len())
+}

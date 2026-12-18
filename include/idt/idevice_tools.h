@@ -175,6 +175,25 @@ idt_err_t idt_recovery_info_json(char **out_json, char **out_err);
 idt_err_t idt_recovery_exit(char **out_err);
 idt_err_t idt_recovery_cmd(const char *command, char **out_err);
 
+/* Process management & sysmontap over DVT RSD. */
+idt_err_t idt_ps_list_json(const char *udid, char **out_json, char **out_err);
+idt_err_t idt_ps_launch_json(const char *udid, const char *bundle_id,
+                             bool kill_existing, char **out_json,
+                             char **out_err);
+idt_err_t idt_ps_kill(const char *udid, uint64_t pid, char **out_err);
+idt_err_t idt_sysmon_sample_json(const char *udid, uint32_t interval_ms,
+                                 size_t count, char **out_json,
+                                 char **out_err);
+
+/* Lossless screenshot (DVT RSD on iOS 17+, screenshotr on <=iOS 16). */
+idt_err_t idt_screenshot_save(const char *udid, const char *local_path,
+                              char **out_err);
+
+/* Wireless debugging & .mobiledevicepairing export via lockdownd/usbmuxd. */
+idt_err_t idt_wifi_debug_set(const char *udid, bool enabled, char **out_err);
+idt_err_t idt_pair_export(const char *udid, const char *local_path,
+                          char **out_err);
+
 /* Live syslog streaming (max_lines == 0 streams until callback returns false). */
 idt_err_t idt_syslog_stream(const char *udid, const char *filter,
                             size_t max_lines, idt_syslog_cb cb, void *userdata,
