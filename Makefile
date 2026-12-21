@@ -4,7 +4,7 @@
 #   make SDK=/path/to/iPhoneOS.sdk
 
 SDK       ?= $(HOME)/theos/sdks/iPhoneOS16.5.sdk
-IOS_MIN   ?= 14.0
+IOS_MIN   ?= 12.0
 TARGET    ?= aarch64-apple-ios
 CARGO     ?= cargo
 
