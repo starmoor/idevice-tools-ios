@@ -5,7 +5,7 @@ mod handlers_rsd;
 use clap::Parser;
 use idevicetools::conn::format_tcp_lockdown_uri;
 use idevicetools::discover::discover_lan_devices;
-use idevicetools::store::{find_wireless_device, resolve_pairing_file};
+use idevicetools::store::{find_wireless_device, match_lan_device, resolve_pairing_file};
 use idevicetools::tunnel::{
     RemoteTarget, RsdTarget, DEFAULT_REMOTE_HOSTNAME, DEFAULT_REMOTE_PAIRING_PORT,
 };
@@ -107,21 +107,7 @@ async fn main() {
             } else {
                 "lockdown"
             };
-            let matches_rec = |d: &idevicetools::discover::LanDevice| {
-                let host = d.hostname.as_deref().unwrap_or("");
-                let host_base = host.trim_end_matches('.').trim_end_matches(".local");
-                let check = |needle: &str| {
-                    d.name.eq_ignore_ascii_case(needle)
-                        || (!host_base.is_empty() && host_base.eq_ignore_ascii_case(needle))
-                        || (!host.is_empty() && host.eq_ignore_ascii_case(needle))
-                };
-                rec.device_name.as_deref().is_some_and(check)
-                    || rec.alias.as_deref().is_some_and(check)
-            };
-            let matched = lan
-                .iter()
-                .find(|d| d.protocol == want_proto && matches_rec(d));
-            if let Some(m) = matched {
+            if let Some(m) = match_lan_device(rec, &lan, want_proto) {
                 resolved_host = m.ipv4.clone().or_else(|| m.ipv6.clone());
                 if cli.port.is_none() && m.port != 0 && is_rsd_cmd {
                     resolved_port = m.port;

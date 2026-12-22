@@ -4,6 +4,7 @@ use idevice::IdeviceService;
 use serde::{Deserialize, Serialize};
 
 use crate::conn::{export_pairing_file, resolve_device, set_wifi_debugging};
+use crate::discover::{discover_lan_devices, LanDevice};
 use crate::error::{IdtError, IdtResult};
 use crate::tunnel::{
     remote_pair_usb, DEFAULT_REMOTE_HOSTNAME, DEFAULT_REMOTE_PAIRING_PORT,
@@ -26,6 +27,12 @@ pub struct WirelessDeviceRecord {
     pub rsd_pairing: Option<String>,
     #[serde(default = "default_hostname")]
     pub hostname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mdns_hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mdns_service_id: Option<String>,
 }
 
 fn default_rp_port() -> u16 {
@@ -219,6 +226,15 @@ pub fn upsert_wireless_device_in(
         if !record.hostname.is_empty() {
             existing.hostname = record.hostname.clone();
         }
+        if record.wifi_address.is_some() {
+            existing.wifi_address = record.wifi_address.clone();
+        }
+        if record.mdns_hostname.is_some() {
+            existing.mdns_hostname = record.mdns_hostname.clone();
+        }
+        if record.mdns_service_id.is_some() {
+            existing.mdns_service_id = record.mdns_service_id.clone();
+        }
         let updated = existing.clone();
         save_store_to(base, &store)?;
         return Ok(updated);
@@ -230,6 +246,7 @@ pub fn upsert_wireless_device_in(
 }
 
 /// Sets or updates the saved IP/host (and optional RSD port) for a stored wireless device.
+/// Passing `"auto"`, `"none"`, or an empty string clears the static host so LAN mDNS is used.
 pub fn set_wireless_host(
     id_or_alias: &str,
     host: &str,
@@ -258,7 +275,15 @@ pub fn set_wireless_host_in(
             "wireless device '{id_or_alias}' not found in store"
         )));
     };
-    existing.host = Some(host.trim().to_string());
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        existing.host = None;
+    } else {
+        existing.host = Some(trimmed.to_string());
+    }
     if let Some(p) = port.filter(|&p| p != 0) {
         existing.rsd_port = p;
     }
@@ -311,7 +336,8 @@ pub fn forget_wireless_device_in(base: &Path, id_or_alias: &str) -> IdtResult<bo
 /// 1) Enables Wi-Fi debugging via lockdownd
 /// 2) Exports `.mobiledevicepairing` into the local store
 /// 3) Performs USB `remote_pairing` (iOS 17+) and saves `.rp.plist` into the local store
-/// 4) Persists the device record (`devices.json`) for zero-flag wireless reconnection
+/// 4) Probes LAN mDNS to capture stable Bonjour hostname / service ID for dynamic DHCP tracking
+/// 5) Persists the device record (`devices.json`) for zero-flag wireless reconnection
 pub async fn setup_wireless_device(
     udid: Option<&str>,
     alias: Option<&str>,
@@ -325,10 +351,14 @@ pub async fn setup_wireless_device(
     let udid_str = dev.udid.clone();
 
     let mut device_name: Option<String> = None;
+    let mut wifi_address: Option<String> = None;
     let provider = dev.to_provider(addr, crate::conn::IDT_LABEL);
     if let Ok(mut lc) = idevice::lockdown::LockdownClient::connect(&provider).await {
         if let Ok(v) = lc.get_value(Some("DeviceName"), None).await {
             device_name = v.as_string().map(str::to_string);
+        }
+        if let Ok(v) = lc.get_value(Some("WiFiAddress"), None).await {
+            wifi_address = v.as_string().map(str::to_string);
         }
     }
 
@@ -350,6 +380,31 @@ pub async fn setup_wireless_device(
             Err(e) => (false, Some(e.to_string()), None),
         };
 
+    // 4. Best-effort LAN mDNS probe to record stable Bonjour hostname & service ID
+    let mut mdns_hostname: Option<String> = None;
+    let mut mdns_service_id: Option<String> = None;
+    if let Ok(lan) = discover_lan_devices(None, 1200).await {
+        let probe = WirelessDeviceRecord {
+            udid: udid_str.clone(),
+            alias: alias.map(str::to_string),
+            device_name: device_name.clone(),
+            host: host.map(str::to_string),
+            rsd_port: DEFAULT_REMOTE_PAIRING_PORT,
+            lockdown_pairing: None,
+            rsd_pairing: None,
+            hostname: DEFAULT_REMOTE_HOSTNAME.to_string(),
+            wifi_address: wifi_address.clone(),
+            mdns_hostname: None,
+            mdns_service_id: None,
+        };
+        if let Some(m) = match_lan_device(&probe, &lan, "remotepairing")
+            .or_else(|| match_lan_device(&probe, &lan, "lockdown"))
+        {
+            mdns_hostname = m.hostname.clone();
+            mdns_service_id = extract_lan_service_id(m);
+        }
+    }
+
     let record = upsert_wireless_device_in(
         &base,
         WirelessDeviceRecord {
@@ -361,6 +416,9 @@ pub async fn setup_wireless_device(
             lockdown_pairing: Some(lockdown_str),
             rsd_pairing: saved_rsd,
             hostname: DEFAULT_REMOTE_HOSTNAME.to_string(),
+            wifi_address,
+            mdns_hostname,
+            mdns_service_id,
         },
     )?;
 
@@ -370,6 +428,90 @@ pub async fn setup_wireless_device(
         lockdown_exported: true,
         rsd_paired,
         rsd_error,
+    })
+}
+
+fn extract_lan_service_id(d: &LanDevice) -> Option<String> {
+    for entry in &d.txt {
+        if let Some(val) = entry.strip_prefix("identifier=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if d.protocol == "remotepairing" && !d.name.is_empty() {
+        return Some(d.name.clone());
+    }
+    None
+}
+
+fn normalize_mdns_host(raw: &str) -> &str {
+    raw.trim().trim_end_matches('.').trim_end_matches(".local")
+}
+
+/// Matches a saved wireless device record against LAN mDNS discovery results.
+/// Precedence: saved mDNS service ID -> saved Bonjour hostname -> saved host IP
+/// -> Lockdown Wi-Fi MAC prefix -> device name / alias.
+pub fn match_lan_device<'a>(
+    rec: &WirelessDeviceRecord,
+    lan: &'a [LanDevice],
+    want_proto: &str,
+) -> Option<&'a LanDevice> {
+    let candidates: Vec<&LanDevice> = lan.iter().filter(|d| d.protocol == want_proto).collect();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    if let Some(ref sid) = rec.mdns_service_id {
+        if let Some(m) = candidates.iter().copied().find(|d| {
+            d.name.eq_ignore_ascii_case(sid)
+                || extract_lan_service_id(d).is_some_and(|id| id.eq_ignore_ascii_case(sid))
+        }) {
+            return Some(m);
+        }
+    }
+
+    if let Some(ref mh) = rec.mdns_hostname {
+        let want = normalize_mdns_host(mh);
+        if !want.is_empty() {
+            if let Some(m) = candidates.iter().copied().find(|d| {
+                d.hostname
+                    .as_deref()
+                    .is_some_and(|h| normalize_mdns_host(h).eq_ignore_ascii_case(want))
+            }) {
+                return Some(m);
+            }
+        }
+    }
+
+    if let Some(ref host) = rec.host {
+        if let Some(m) = candidates.iter().copied().find(|d| {
+            d.ipv4.as_deref().is_some_and(|ip| ip.eq_ignore_ascii_case(host))
+                || d.ipv6.as_deref().is_some_and(|ip| ip.eq_ignore_ascii_case(host))
+        }) {
+            return Some(m);
+        }
+    }
+
+    if let Some(ref mac) = rec.wifi_address {
+        let prefix = format!("{}@", mac.to_ascii_lowercase());
+        if let Some(m) = candidates
+            .iter()
+            .copied()
+            .find(|d| d.name.to_ascii_lowercase().starts_with(&prefix))
+        {
+            return Some(m);
+        }
+    }
+
+    candidates.into_iter().find(|d| {
+        let host_base = d.hostname.as_deref().map(normalize_mdns_host).unwrap_or("");
+        let check = |needle: &str| {
+            d.name.eq_ignore_ascii_case(needle)
+                || (!host_base.is_empty() && host_base.eq_ignore_ascii_case(needle))
+        };
+        rec.device_name.as_deref().is_some_and(check) || rec.alias.as_deref().is_some_and(check)
     })
 }
 
@@ -405,6 +547,9 @@ mod tests {
             lockdown_pairing: Some(ld_file.to_string_lossy().into_owned()),
             rsd_pairing: Some(rp_file.to_string_lossy().into_owned()),
             hostname: DEFAULT_REMOTE_HOSTNAME.into(),
+            wifi_address: Some("aa:bb:cc:dd:ee:ff".into()),
+            mdns_hostname: Some("My-iPad.local".into()),
+            mdns_service_id: Some("4B664E30-B43B-4066-A1FF-0B611A672FC5".into()),
         };
         upsert_wireless_device_in(&base, rec).unwrap();
 
@@ -428,11 +573,70 @@ mod tests {
         assert_eq!(updated.host.as_deref(), Some("100.64.0.9"));
         assert_eq!(updated.rsd_port, 50000);
 
+        let auto_cleared = set_wireless_host_in(&base, "ipad", "auto", None).unwrap();
+        assert_eq!(auto_cleared.host, None);
+
         assert!(forget_wireless_device_in(&base, "ipad").unwrap());
         assert!(list_wireless_devices_in(&base).unwrap().is_empty());
         assert!(!ld_file.exists());
         assert!(!rp_file.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn match_lan_device_resolves_non_ascii_device_by_mdns_hostname_and_service_id() {
+        let rec = WirelessDeviceRecord {
+            udid: "00008132-TEST".into(),
+            alias: Some("ipad".into()),
+            device_name: Some("测试平板".into()),
+            host: None,
+            rsd_port: 49152,
+            lockdown_pairing: None,
+            rsd_pairing: None,
+            hostname: DEFAULT_REMOTE_HOSTNAME.into(),
+            wifi_address: None,
+            mdns_hostname: Some("CeShi-PingBan.local".into()),
+            mdns_service_id: Some("4B664E30-B43B-4066-A1FF-0B611A672FC5".into()),
+        };
+        let lan = vec![
+            LanDevice {
+                name: "other@fe80::1-supportsRP-19".into(),
+                service_type: "_apple-mobdev2._tcp.local".into(),
+                protocol: "lockdown".into(),
+                hostname: Some("OtherPhone.local".into()),
+                port: 32498,
+                ipv4: Some("192.168.2.19".into()),
+                ipv6: None,
+                txt: vec![],
+            },
+            LanDevice {
+                name: "d2:d7:39:41:31:a5@fe80::1-supportsRP-26".into(),
+                service_type: "_apple-mobdev2._tcp.local".into(),
+                protocol: "lockdown".into(),
+                hostname: Some("CeShi-PingBan.local".into()),
+                port: 32498,
+                ipv4: Some("192.168.2.88".into()),
+                ipv6: None,
+                txt: vec![],
+            },
+            LanDevice {
+                name: "4B664E30-B43B-4066-A1FF-0B611A672FC5".into(),
+                service_type: "_remotepairing._tcp.local".into(),
+                protocol: "remotepairing".into(),
+                hostname: Some("CeShi-PingBan.local".into()),
+                port: 49152,
+                ipv4: Some("192.168.2.88".into()),
+                ipv6: None,
+                txt: vec!["identifier=4B664E30-B43B-4066-A1FF-0B611A672FC5".into()],
+            },
+        ];
+
+        let ld = match_lan_device(&rec, &lan, "lockdown").unwrap();
+        assert_eq!(ld.ipv4.as_deref(), Some("192.168.2.88"));
+
+        let rp = match_lan_device(&rec, &lan, "remotepairing").unwrap();
+        assert_eq!(rp.ipv4.as_deref(), Some("192.168.2.88"));
+        assert_eq!(rp.port, 49152);
     }
 }
