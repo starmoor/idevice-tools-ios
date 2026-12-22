@@ -82,6 +82,28 @@ EOF
 sed -i '' "s|__PREFIX__|${PREFIX}|g" "$STAGE/DEBIAN/postinst"
 chmod 0755 "$STAGE/DEBIAN/postinst"
 
+cat > "$STAGE/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+PREFIX="__PREFIX__"
+case "$1" in
+    purge)
+        rm -rf /var/mobile/.config/idevice-tools /var/root/.config/idevice-tools
+        if [ -n "$PREFIX" ]; then
+            rm -rf "${PREFIX}/var/mobile/.config/idevice-tools" \
+                   "${PREFIX}/var/root/.config/idevice-tools"
+        fi
+        rmdir "${PREFIX}/usr/share/idevice-tools-ios/entitlements" 2>/dev/null || true
+        rmdir "${PREFIX}/usr/share/idevice-tools-ios" 2>/dev/null || true
+        ;;
+    remove|upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+esac
+exit 0
+EOF
+sed -i '' "s|__PREFIX__|${PREFIX}|g" "$STAGE/DEBIAN/postrm"
+chmod 0755 "$STAGE/DEBIAN/postrm"
+
 mkdir -p "$ROOT_DIR/dist"
 if command -v dpkg-deb >/dev/null 2>&1; then
     dpkg-deb --root-owner-group -b -Zxz "$STAGE" "$OUT_DEB"

@@ -213,9 +213,6 @@ idt_err_t idt_screenshot_save(const char *udid, const char *local_path,
 idt_err_t idt_wifi_debug_set(const char *udid, bool enabled, char **out_err);
 idt_err_t idt_pair_export(const char *udid, const char *local_path,
                           char **out_err);
-/* Pair over USB lockdown (com.apple.dt.remotepairingdeviced.lockdown) and save
- * an RpPairingFile for subsequent Wi-Fi / Tailscale remote_pairing RSD connections.
- * hostname == NULL defaults to "idevice-tools". */
 /* Local wireless device store (pairing records & saved hosts under $IDEVICE_TOOLS_DIR or ~/.config/idevice-tools). */
 idt_err_t idt_wireless_setup_json(const char *udid, const char *alias,
                                   const char *host, char **out_json,
@@ -224,6 +221,9 @@ idt_err_t idt_wireless_list_json(char **out_json, char **out_err);
 idt_err_t idt_wireless_set_host(const char *id_or_alias, const char *host,
                                 uint16_t port, char **out_err);
 idt_err_t idt_wireless_forget(const char *id_or_alias, char **out_err);
+/* Pair over USB lockdown (com.apple.dt.remotepairingdeviced.lockdown) and save
+ * an RpPairingFile for subsequent Wi-Fi / Tailscale remote_pairing RSD connections.
+ * hostname == NULL defaults to "idevice-tools". */
 idt_err_t idt_remote_pair_usb(const char *udid, const char *pairing_file_path,
                               const char *hostname, char **out_err);
 /* Stream Annex-B HEVC video over TCP/IP (Wi-Fi LAN or Tailscale) using remote_pairing.
