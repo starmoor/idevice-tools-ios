@@ -896,6 +896,138 @@ pub unsafe extern "C" fn idt_pair_export(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn idt_discover_lan_json(
+    timeout_ms: u32,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    let ms = if timeout_ms == 0 { 1500 } else { timeout_ms as u64 };
+    run_json(
+        crate::discover::discover_lan_devices(None, ms),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_wireless_setup_json(
+    udid: *const c_char,
+    alias: *const c_char,
+    host: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(
+        crate::store::setup_wireless_device(cstr_opt(udid), cstr_opt(alias), cstr_opt(host)),
+        out_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_wireless_list_json(
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    run_json(async { crate::store::list_wireless_devices() }, out_json, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_wireless_set_host(
+    id_or_alias: *const c_char,
+    host: *const c_char,
+    port: u16,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let (Some(id), Some(h)) = (cstr_opt(id_or_alias), cstr_opt(host)) else {
+        return finish_err(
+            IdtError::InvalidArg("id_or_alias and host required".into()),
+            out_err,
+        );
+    };
+    let port_opt = if port == 0 { None } else { Some(port) };
+    run_unit(async move { crate::store::set_wireless_host(id, h, port_opt) }, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_wireless_forget(
+    id_or_alias: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(id) = cstr_opt(id_or_alias) else {
+        return finish_err(IdtError::InvalidArg("id_or_alias required".into()), out_err);
+    };
+    run_unit(async move { crate::store::forget_wireless_device(id) }, out_err)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_remote_pair_usb(
+    udid: *const c_char,
+    pairing_file_path: *const c_char,
+    hostname: *const c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_err);
+    let Some(path) = cstr_opt(pairing_file_path) else {
+        return finish_err(
+            IdtError::InvalidArg("pairing_file_path required".into()),
+            out_err,
+        );
+    };
+    let host = cstr_opt(hostname).unwrap_or(crate::tunnel::DEFAULT_REMOTE_HOSTNAME);
+    run_unit(
+        crate::tunnel::remote_pair_usb(cstr_opt(udid), path, host),
+        out_err,
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn idt_display_stream_hevc_remote(
+    host: *const c_char,
+    port: u16,
+    pairing_file: *const c_char,
+    display_id: i64,
+    max_seconds: u32,
+    cb: IdtDisplayFrameCb,
+    user_data: *mut c_void,
+    out_stats_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> c_int {
+    clear_ptr(out_stats_json);
+    clear_ptr(out_err);
+    let (Some(h), Some(pf)) = (cstr_opt(host), cstr_opt(pairing_file)) else {
+        return finish_err(
+            IdtError::InvalidArg("host and pairing_file required".into()),
+            out_err,
+        );
+    };
+    let port = if port == 0 {
+        crate::tunnel::DEFAULT_REMOTE_PAIRING_PORT
+    } else {
+        port
+    };
+    let max_dur = if max_seconds == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_secs(max_seconds as u64))
+    };
+    let ud = user_data as usize;
+    run_json(
+        crate::remote::display_stream_hevc_remote(h, port, pf, display_id, max_dur, move |chunk| {
+            if let Some(f) = cb {
+                unsafe { f(chunk.as_ptr(), chunk.len(), ud as *mut c_void) != 0 }
+            } else {
+                true
+            }
+        }),
+        out_stats_json,
+        out_err,
+    )
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn idt_trace_pids_json(
     udid: *const c_char,
     out_json: *mut *mut c_char,
@@ -1020,7 +1152,7 @@ mod tests {
         let s = unsafe { CStr::from_ptr(idt_version()) }
             .to_str()
             .expect("valid utf8");
-        assert_eq!(s, "0.2.0");
+        assert_eq!(s, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

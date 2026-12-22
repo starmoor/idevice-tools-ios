@@ -36,7 +36,11 @@ impl IdtError {
 
 impl From<idevice::IdeviceError> for IdtError {
     fn from(e: idevice::IdeviceError) -> Self {
-        let msg = e.to_string();
+        use std::error::Error;
+        let msg = match e.source() {
+            Some(src) => format!("{e}: {src}"),
+            None => e.to_string(),
+        };
         if msg.contains("pair") || msg.contains("Pair") || msg.contains("Passcode") {
             IdtError::Pairing(msg)
         } else {

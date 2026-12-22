@@ -2,35 +2,42 @@ use idevicetools::app::{
     app_install, app_list, app_uninstall, install_profile, list_profiles, remove_profile,
 };
 use idevicetools::conn::{
-    export_pairing_file, list_devices, pair_device, set_wifi_debugging, unpair_device,
+    export_pairing_file, format_tcp_lockdown_uri, list_devices, pair_device, set_wifi_debugging,
+    unpair_device,
 };
 use idevicetools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
 use idevicetools::devmode::{devmode_status, run_devmode_action, DevModeAction};
+use idevicetools::discover::discover_lan_devices;
 use idevicetools::forward::forward_port;
 use idevicetools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rename, fs_rm, fs_stat, FsScope};
 use idevicetools::inspect::{
     battery_report, diag_ioregistry, diag_mobilegestalt, inspect_device, lockdown_get,
     set_device_name,
 };
-use idevicetools::jit::{jit_enable_app, jit_enable_pid};
-use idevicetools::location::{location_clear, location_set};
+use idevicetools::jit::{jit_enable_app_on, jit_enable_pid_on};
+use idevicetools::location::{location_clear_on, location_set_on};
 use idevicetools::notify::{notify_observe, notify_post};
 use idevicetools::power::{run_power_action, PowerAction};
-use idevicetools::process::{ps_kill, ps_launch, ps_list, sysmon_sample};
+use idevicetools::process::{ps_kill_on, ps_launch_on, ps_list_on, sysmon_sample_on};
 use idevicetools::recovery::{enter_recovery, exit_recovery, recovery_command, recovery_info};
 use idevicetools::remote::{
-    display_status, display_stop, display_stream_hevc, display_stream_hevc_remote,
-    display_support_info, hid_drag, hid_tap, pasteboard_get_text,
-    pasteboard_set_text,
+    display_status_on, display_stop_on, display_stream_hevc, display_stream_hevc_remote,
+    display_support_info_on, hid_drag_on, hid_tap_on, pasteboard_get_text_on,
+    pasteboard_set_text_on,
 };
-use idevicetools::screenshot::save_screenshot;
+use idevicetools::screenshot::save_screenshot_on;
 use idevicetools::springboard::{
     get_icon_state, get_orientation, save_app_icon_png, save_wallpaper_png, WallpaperKind,
+};
+use idevicetools::store::{
+    find_wireless_device, forget_wireless_device, list_wireless_devices, resolve_pairing_file,
+    set_wireless_host, setup_wireless_device,
 };
 use idevicetools::syslog::stream_syslog;
 use idevicetools::trace::{stream_trace, trace_pids};
 use idevicetools::tunnel::{
     ddi_list, ddi_mount_developer, ddi_mount_personalized, ddi_unmount, remote_pair_usb,
+    RemoteTarget, RsdTarget, DEFAULT_REMOTE_HOSTNAME, DEFAULT_REMOTE_PAIRING_PORT,
 };
 use clap::{Parser, Subcommand};
 
@@ -40,6 +47,22 @@ struct Cli {
     /// Target device UDID (defaults to first USB device)
     #[arg(short = 'u', long, global = true)]
     udid: Option<String>,
+
+    /// Saved wireless device alias, UDID, or name from `wifi setup` / `wifi list`
+    #[arg(short = 't', long, global = true)]
+    target: Option<String>,
+
+    /// Connect to a device wirelessly over TCP/IP (Wi-Fi LAN or Tailscale; works for both RSD and direct Wi-Fi Lockdown)
+    #[arg(long, global = true)]
+    host: Option<String>,
+
+    /// Target _remotepairing._tcp port (used with --host / --target for RSD commands)
+    #[arg(long, global = true)]
+    port: Option<u16>,
+
+    /// Path to pairing file (optional when saved via `wifi setup`; auto-resolved by command type)
+    #[arg(long, global = true)]
+    pairing_file: Option<String>,
 
     /// Output structured JSON
     #[arg(long, global = true)]
@@ -51,8 +74,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List connected Apple devices
-    Devices,
+    /// List connected Apple devices (optionally also scan LAN via mDNS)
+    Devices {
+        /// Also scan local network via mDNS/Bonjour (_remotepairing._tcp & _apple-mobdev2._tcp)
+        #[arg(long)]
+        lan: bool,
+        /// LAN scan timeout in milliseconds (used with --lan)
+        #[arg(long, default_value_t = 1500)]
+        timeout_ms: u64,
+    },
+    /// Discover Apple devices on the local network via mDNS/Bonjour (no usbmuxd required)
+    Discover {
+        /// Scan timeout in milliseconds
+        #[arg(long, default_value_t = 1500)]
+        timeout_ms: u64,
+    },
     /// Pair with target device (triggers Trust prompt if needed)
     Pair,
     /// Unpair and delete local pair record
@@ -448,6 +484,32 @@ enum PsCmd {
 
 #[derive(Subcommand)]
 enum WifiCmd {
+    /// One-shot USB setup: enable Wi-Fi debug, export Lockdown pairing & remote_pairing into local store
+    Setup {
+        /// Optional friendly alias (e.g. ipad, test-iphone)
+        #[arg(long)]
+        alias: Option<String>,
+        /// Optional known IP / Tailscale address to save with this device
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// List saved wireless devices in the local store
+    List,
+    /// Save or update the IP / Tailscale address (and optional RSD port) for a stored wireless device
+    SetHost {
+        /// Saved alias, UDID, or device name
+        device: String,
+        /// IPv4 / IPv6 / Tailscale address
+        host: String,
+        /// Optional _remotepairing._tcp port (default: keep existing or 49152)
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Remove a saved wireless device and its managed pairing files from the local store
+    Forget {
+        /// Saved alias, UDID, or host IP
+        device: String,
+    },
     /// Enable wireless debugging / Wi-Fi connections via lockdownd
     Enable,
     /// Disable wireless debugging / Wi-Fi connections via lockdownd
@@ -484,13 +546,183 @@ fn fmt_opt<T: std::fmt::Display>(v: Option<T>) -> String {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let udid = cli.udid.as_deref();
+
+    let is_rsd_cmd = matches!(
+        cli.cmd,
+        Command::Jit { .. }
+            | Command::Location { .. }
+            | Command::Ps { .. }
+            | Command::Sysmon { .. }
+            | Command::Screenshot { .. }
+            | Command::Remote { .. }
+    );
+
+    // Resolve saved wireless device record when --target or --host is provided.
+    let saved_rec = if let Some(ref t) = cli.target {
+        match find_wireless_device(t) {
+            Ok(Some(rec)) => Some(rec),
+            Ok(None) => {
+                eprintln!("idevice-tools: saved wireless target '{t}' not found (run `idevice-tools wifi list`)");
+                std::process::exit(2);
+            }
+            Err(e) => {
+                eprintln!("idevice-tools: failed to read wireless store: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else if let Some(ref h) = cli.host {
+        find_wireless_device(h).ok().flatten()
+    } else {
+        None
+    };
+
+    let mut resolved_host: Option<String> = cli
+        .host
+        .clone()
+        .or_else(|| saved_rec.as_ref().and_then(|r| r.host.clone()));
+    let mut resolved_port: u16 = cli
+        .port
+        .or_else(|| saved_rec.as_ref().map(|r| r.rsd_port))
+        .unwrap_or(DEFAULT_REMOTE_PAIRING_PORT);
+    let resolved_hostname: String = saved_rec
+        .as_ref()
+        .map(|r| r.hostname.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_REMOTE_HOSTNAME.to_string());
+
+    // If --target was given without a saved host IP, try quick LAN mDNS discovery to resolve it.
+    if resolved_host.is_none() && saved_rec.is_some() {
+        let rec = saved_rec.as_ref().unwrap();
+        if let Ok(lan) = discover_lan_devices(None, 1500).await {
+            let want_proto = if is_rsd_cmd { "remotepairing" } else { "lockdown" };
+            let matched = lan.iter().find(|d| {
+                d.protocol == want_proto
+                    && (rec
+                        .device_name
+                        .as_deref()
+                        .is_some_and(|n| d.name.eq_ignore_ascii_case(n))
+                        || rec
+                            .alias
+                            .as_deref()
+                            .is_some_and(|a| d.name.eq_ignore_ascii_case(a)))
+            });
+            if let Some(m) = matched {
+                resolved_host = m.ipv4.clone().or_else(|| m.ipv6.clone());
+                if cli.port.is_none() && m.port != 0 && is_rsd_cmd {
+                    resolved_port = m.port;
+                }
+            }
+        }
+        if resolved_host.is_none() {
+            eprintln!("idevice-tools: target has no saved IP and was not found on LAN; set one with `idevice-tools wifi set-host <target> <ip>` or pass --host <ip>");
+            std::process::exit(2);
+        }
+    }
+
+    let lookup_key = cli
+        .target
+        .as_deref()
+        .or(resolved_host.as_deref())
+        .or(cli.udid.as_deref());
+
+    let resolved_lockdown_pairing: Option<String> = cli
+        .pairing_file
+        .clone()
+        .or_else(|| saved_rec.as_ref().and_then(|r| r.lockdown_pairing.clone()))
+        .or_else(|| resolve_pairing_file(lookup_key, false).ok().flatten());
+
+    let resolved_rsd_pairing: Option<String> = cli
+        .pairing_file
+        .clone()
+        .or_else(|| saved_rec.as_ref().and_then(|r| r.rsd_pairing.clone()))
+        .or_else(|| resolve_pairing_file(lookup_key, true).ok().flatten());
+
+    let tcp_lockdown_uri: Option<String> = if let Some(ref host) = resolved_host {
+        if !is_rsd_cmd {
+            match resolved_lockdown_pairing.as_deref() {
+                Some(pf) => Some(format_tcp_lockdown_uri(host, pf)),
+                None => {
+                    eprintln!("idevice-tools: wireless Lockdown requires --pairing-file <.mobiledevicepairing> (or run `idevice-tools wifi setup` once over USB)");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let udid: Option<&str> = tcp_lockdown_uri.as_deref().or(cli.udid.as_deref());
+    let rsd_target: RsdTarget<'_> = if let Some(ref host) = resolved_host {
+        if is_rsd_cmd {
+            match resolved_rsd_pairing.as_deref() {
+                Some(pf) => RsdTarget::Remote(RemoteTarget {
+                    host: host.as_str(),
+                    port: resolved_port,
+                    pairing_file: pf,
+                    hostname: resolved_hostname.as_str(),
+                }),
+                None => {
+                    eprintln!("idevice-tools: wireless RSD requires --pairing-file <rp.plist> (or run `idevice-tools wifi setup` once over USB)");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            RsdTarget::Usb(cli.udid.as_deref())
+        }
+    } else {
+        RsdTarget::Usb(cli.udid.as_deref())
+    };
 
     let res: Result<(), Box<dyn std::error::Error>> = async {
         match cli.cmd {
-            Command::Devices => {
-                let devs = list_devices().await?;
-                if cli.json {
+            Command::Devices { lan, timeout_ms } => {
+                let devs = if lan {
+                    list_devices().await.unwrap_or_default()
+                } else {
+                    list_devices().await?
+                };
+                if lan {
+                    let lan_devs = discover_lan_devices(None, timeout_ms).await?;
+                    if cli.json {
+                        let combined = serde_json::json!({
+                            "usbmuxd": devs,
+                            "lan": lan_devs,
+                        });
+                        println!("{}", serde_json::to_string_pretty(&combined)?);
+                    } else {
+                        if devs.is_empty() && lan_devs.is_empty() {
+                            println!("No Apple devices found.");
+                        } else {
+                            for d in devs {
+                                println!(
+                                    "{}  [{}]  {}  {}  iOS {}",
+                                    d.udid,
+                                    d.connection_type,
+                                    d.product_type.as_deref().unwrap_or("-"),
+                                    d.name.as_deref().unwrap_or("-"),
+                                    d.product_version.as_deref().unwrap_or("-"),
+                                );
+                            }
+                            for l in lan_devs {
+                                let ip = l
+                                    .ipv4
+                                    .as_deref()
+                                    .or(l.ipv6.as_deref())
+                                    .unwrap_or("-");
+                                println!(
+                                    "{}:{}  [lan:{}]  {}  ({})",
+                                    ip,
+                                    l.port,
+                                    l.protocol,
+                                    l.name,
+                                    l.hostname.as_deref().unwrap_or("-"),
+                                );
+                            }
+                        }
+                    }
+                } else if cli.json {
                     println!("{}", serde_json::to_string_pretty(&devs)?);
                 } else if devs.is_empty() {
                     println!("No Apple devices connected.");
@@ -503,6 +735,30 @@ async fn main() {
                             d.product_type.as_deref().unwrap_or("-"),
                             d.name.as_deref().unwrap_or("-"),
                             d.product_version.as_deref().unwrap_or("-"),
+                        );
+                    }
+                }
+            }
+            Command::Discover { timeout_ms } => {
+                let lan_devs = discover_lan_devices(None, timeout_ms).await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&lan_devs)?);
+                } else if lan_devs.is_empty() {
+                    println!("No Apple devices discovered on LAN.");
+                } else {
+                    for l in lan_devs {
+                        let ip = l
+                            .ipv4
+                            .as_deref()
+                            .or(l.ipv6.as_deref())
+                            .unwrap_or("-");
+                        println!(
+                            "{}:{}  [{}]  {}  ({})",
+                            ip,
+                            l.port,
+                            l.protocol,
+                            l.name,
+                            l.hostname.as_deref().unwrap_or("-"),
                         );
                     }
                 }
@@ -848,8 +1104,8 @@ async fn main() {
             },
             Command::Jit { action } => {
                 let res = match action {
-                    JitCmd::App { bundle_id } => jit_enable_app(udid, &bundle_id).await?,
-                    JitCmd::Pid { pid } => jit_enable_pid(udid, pid).await?,
+                    JitCmd::App { bundle_id } => jit_enable_app_on(rsd_target, &bundle_id).await?,
+                    JitCmd::Pid { pid } => jit_enable_pid_on(rsd_target, pid).await?,
                 };
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&res)?);
@@ -864,7 +1120,7 @@ async fn main() {
                     hold,
                 } => {
                     let h = if hold > 0 { Some(hold) } else { None };
-                    let res = location_set(udid, latitude, longitude, h).await?;
+                    let res = location_set_on(rsd_target, latitude, longitude, h).await?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&res)?);
                     } else {
@@ -872,7 +1128,7 @@ async fn main() {
                     }
                 }
                 LocationCmd::Clear => {
-                    let res = location_clear(udid).await?;
+                    let res = location_clear_on(rsd_target).await?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&res)?);
                     } else {
@@ -882,7 +1138,7 @@ async fn main() {
             },
             Command::Remote { action } => match action {
                 RemoteCmd::PasteboardGet => {
-                    let pb = pasteboard_get_text(udid).await?;
+                    let pb = pasteboard_get_text_on(rsd_target).await?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&pb)?);
                     } else {
@@ -890,19 +1146,19 @@ async fn main() {
                     }
                 }
                 RemoteCmd::PasteboardSet { text } => {
-                    pasteboard_set_text(udid, &text).await?;
+                    pasteboard_set_text_on(rsd_target, &text).await?;
                     println!("OK");
                 }
                 RemoteCmd::DisplaySupport => {
-                    let info = display_support_info(udid).await?;
+                    let info = display_support_info_on(rsd_target).await?;
                     println!("{}", serde_json::to_string_pretty(&info)?);
                 }
                 RemoteCmd::DisplayStatus => {
-                    let st = display_status(udid).await?;
+                    let st = display_status_on(rsd_target).await?;
                     println!("{}", serde_json::to_string_pretty(&st)?);
                 }
                 RemoteCmd::DisplayStop => {
-                    display_stop(udid).await?;
+                    display_stop_on(rsd_target).await?;
                     println!("OK");
                 }
                 RemoteCmd::DisplayStream {
@@ -944,7 +1200,7 @@ async fn main() {
                     }
                 }
                 RemoteCmd::PairUsb { pairing_file } => {
-                    remote_pair_usb(udid, &pairing_file, "iMirror").await?;
+                    remote_pair_usb(udid, &pairing_file, DEFAULT_REMOTE_HOSTNAME).await?;
                     println!("OK");
                 }
                 RemoteCmd::DisplayStreamRemote {
@@ -996,7 +1252,7 @@ async fn main() {
                     }
                 }
                 RemoteCmd::Tap { x, y } => {
-                    hid_tap(udid, x, y).await?;
+                    hid_tap_on(rsd_target, x, y).await?;
                     println!("OK");
                 }
                 RemoteCmd::Drag {
@@ -1007,7 +1263,7 @@ async fn main() {
                     steps,
                     duration_ms,
                 } => {
-                    hid_drag(udid, x1, y1, x2, y2, steps, duration_ms).await?;
+                    hid_drag_on(rsd_target, x1, y1, x2, y2, steps, duration_ms).await?;
                     println!("OK");
                 }
             },
@@ -1044,7 +1300,7 @@ async fn main() {
             },
             Command::Ps { action } => match action {
                 PsCmd::List => {
-                    let procs = ps_list(udid).await?;
+                    let procs = ps_list_on(rsd_target).await?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&procs)?);
                     } else {
@@ -1058,7 +1314,7 @@ async fn main() {
                     bundle_id,
                     kill_existing,
                 } => {
-                    let res = ps_launch(udid, &bundle_id, kill_existing).await?;
+                    let res = ps_launch_on(rsd_target, &bundle_id, kill_existing).await?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&res)?);
                     } else {
@@ -1066,19 +1322,91 @@ async fn main() {
                     }
                 }
                 PsCmd::Kill { pid } => {
-                    ps_kill(udid, pid).await?;
+                    ps_kill_on(rsd_target, pid).await?;
                     println!("OK");
                 }
             },
             Command::Sysmon { interval_ms, count } => {
-                let samples = sysmon_sample(udid, interval_ms, count).await?;
+                let samples = sysmon_sample_on(rsd_target, interval_ms, count).await?;
                 println!("{}", serde_json::to_string_pretty(&samples)?);
             }
             Command::Screenshot { output } => {
-                let n = save_screenshot(udid, &output).await?;
+                let n = save_screenshot_on(rsd_target, &output).await?;
                 println!("Saved {n} bytes -> {output}");
             }
             Command::Wifi { action } => match action {
+                WifiCmd::Setup { alias, host } => {
+                    let rep = setup_wireless_device(
+                        cli.udid.as_deref(),
+                        alias.as_deref(),
+                        host.as_deref(),
+                    )
+                    .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Saved wireless profile: {} (alias: {}, name: {})",
+                            rep.record.udid,
+                            rep.record.alias.as_deref().unwrap_or("-"),
+                            rep.record.device_name.as_deref().unwrap_or("-"),
+                        );
+                        println!(
+                            "  wifi_debug={}  lockdown_pairing={}  rsd_paired={}",
+                            rep.wifi_debug_enabled,
+                            rep.record.lockdown_pairing.as_deref().unwrap_or("-"),
+                            rep.rsd_paired,
+                        );
+                        if let Some(ref p) = rep.record.rsd_pairing {
+                            println!("  rsd_pairing={p}");
+                        }
+                        if let Some(ref err) = rep.rsd_error {
+                            println!("  rsd_note={err}");
+                        }
+                    }
+                }
+                WifiCmd::List => {
+                    let list = list_wireless_devices()?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else if list.is_empty() {
+                        println!("No saved wireless devices.");
+                    } else {
+                        for d in list {
+                            println!(
+                                "{}  alias={}  host={}:{}  name={}  lockdown={}  rsd={}",
+                                d.udid,
+                                d.alias.as_deref().unwrap_or("-"),
+                                d.host.as_deref().unwrap_or("-"),
+                                d.rsd_port,
+                                d.device_name.as_deref().unwrap_or("-"),
+                                if d.lockdown_pairing.is_some() { "yes" } else { "no" },
+                                if d.rsd_pairing.is_some() { "yes" } else { "no" },
+                            );
+                        }
+                    }
+                }
+                WifiCmd::SetHost { device, host, port } => {
+                    let rec = set_wireless_host(&device, &host, port)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!(
+                            "Updated {} -> {}:{}",
+                            rec.alias.as_deref().unwrap_or(&rec.udid),
+                            rec.host.as_deref().unwrap_or("-"),
+                            rec.rsd_port,
+                        );
+                    }
+                }
+                WifiCmd::Forget { device } => {
+                    let removed = forget_wireless_device(&device)?;
+                    if removed {
+                        println!("Removed {device}");
+                    } else {
+                        println!("Not found: {device}");
+                    }
+                }
                 WifiCmd::Enable => {
                     set_wifi_debugging(udid, true).await?;
                     println!("OK");

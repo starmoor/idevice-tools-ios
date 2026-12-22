@@ -47,8 +47,18 @@ const char *idt_version(void);
 /* Free any heap string returned via out_json or out_err. */
 void idt_string_free(char *s);
 
-/* Device discovery & pairing (udid == NULL selects first USB device). */
+/* Device discovery & pairing.
+ * Target string conventions for `udid` across all APIs below:
+ *   - NULL or ""                                      : first USB device via usbmuxd
+ *   - "<UDID>"                                        : specific device via usbmuxd (USB preferred)
+ *   - "tcp://<ip>?pairing=<path>"                     : direct Wi-Fi Lockdown (no usbmuxd; Lockdown/AFC/App/Crash/Syslog/DDI)
+ *   - "rsd://<host>[:<port>]?pairing=<path>[&hostname=<name>]" : direct Wi-Fi/Tailscale CoreDevice RSD via remote_pairing (port defaults to 49152)
+ */
 idt_err_t idt_list_devices_json(char **out_json, char **out_err);
+/* Discover Apple devices on the local network via mDNS/Bonjour (_remotepairing._tcp & _apple-mobdev2._tcp).
+ * timeout_ms == 0 defaults to 1500 ms. */
+idt_err_t idt_discover_lan_json(uint32_t timeout_ms, char **out_json,
+                                char **out_err);
 idt_err_t idt_pair(const char *udid, char **out_err);
 idt_err_t idt_unpair(const char *udid, char **out_err);
 
@@ -203,6 +213,29 @@ idt_err_t idt_screenshot_save(const char *udid, const char *local_path,
 idt_err_t idt_wifi_debug_set(const char *udid, bool enabled, char **out_err);
 idt_err_t idt_pair_export(const char *udid, const char *local_path,
                           char **out_err);
+/* Pair over USB lockdown (com.apple.dt.remotepairingdeviced.lockdown) and save
+ * an RpPairingFile for subsequent Wi-Fi / Tailscale remote_pairing RSD connections.
+ * hostname == NULL defaults to "idevice-tools". */
+/* Local wireless device store (pairing records & saved hosts under $IDEVICE_TOOLS_DIR or ~/.config/idevice-tools). */
+idt_err_t idt_wireless_setup_json(const char *udid, const char *alias,
+                                  const char *host, char **out_json,
+                                  char **out_err);
+idt_err_t idt_wireless_list_json(char **out_json, char **out_err);
+idt_err_t idt_wireless_set_host(const char *id_or_alias, const char *host,
+                                uint16_t port, char **out_err);
+idt_err_t idt_wireless_forget(const char *id_or_alias, char **out_err);
+idt_err_t idt_remote_pair_usb(const char *udid, const char *pairing_file_path,
+                              const char *hostname, char **out_err);
+/* Stream Annex-B HEVC video over TCP/IP (Wi-Fi LAN or Tailscale) using remote_pairing.
+ * port == 0 defaults to 49152; max_seconds == 0 streams until callback returns 0. */
+idt_err_t idt_display_stream_hevc_remote(const char *host, uint16_t port,
+                                         const char *pairing_file,
+                                         int64_t display_id,
+                                         uint32_t max_seconds,
+                                         idt_display_frame_cb_t cb,
+                                         void *user_data,
+                                         char **out_stats_json,
+                                         char **out_err);
 
 /* Structured OSLog streaming (os_trace_relay) & Darwin notifications (notification_proxy). */
 idt_err_t idt_trace_pids_json(const char *udid, char **out_json, char **out_err);

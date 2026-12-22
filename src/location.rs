@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::conn::provider_for;
 use crate::error::IdtResult;
-use crate::tunnel::open_rsd_tunnel;
+use crate::tunnel::{open_rsd_tunnel_for, RsdTarget};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocationResult {
@@ -17,6 +17,11 @@ pub struct LocationResult {
 }
 
 async fn is_ios_17_or_newer(udid: Option<&str>) -> bool {
+    if let Some(raw) = udid {
+        if raw.starts_with("rsd://") {
+            return true;
+        }
+    }
     if let Ok((provider, _)) = provider_for(udid).await {
         if let Ok(mut lc) = LockdownClient::connect(&provider).await {
             if let Ok(v) = lc.get_value(Some("ProductVersion"), None).await {
@@ -41,8 +46,23 @@ pub async fn location_set(
     longitude: f64,
     hold_secs: Option<u64>,
 ) -> IdtResult<LocationResult> {
-    if is_ios_17_or_newer(udid).await {
-        let mut tunnel = open_rsd_tunnel(udid).await?;
+    location_set_on(RsdTarget::Usb(udid), latitude, longitude, hold_secs).await
+}
+
+/// Same as `location_set`, over an explicit USB or wireless `RsdTarget`.
+/// Wireless targets always use `rsd-dvt` (iOS 17+).
+pub async fn location_set_on(
+    target: RsdTarget<'_>,
+    latitude: f64,
+    longitude: f64,
+    hold_secs: Option<u64>,
+) -> IdtResult<LocationResult> {
+    let use_rsd = match target {
+        RsdTarget::Remote(_) => true,
+        RsdTarget::Usb(udid) => is_ios_17_or_newer(udid).await,
+    };
+    if use_rsd {
+        let mut tunnel = open_rsd_tunnel_for(target).await?;
         let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
         dvt.read_message(0).await?;
         let mut loc = LocationSimulationClient::new(&mut dvt).await?;
@@ -57,7 +77,7 @@ pub async fn location_set(
             latitude: Some(latitude),
             longitude: Some(longitude),
         })
-    } else {
+    } else if let RsdTarget::Usb(udid) = target {
         let (provider, _) = provider_for(udid).await?;
         let mut svc = LocationSimulationService::connect(&provider).await?;
         svc.set(&latitude.to_string(), &longitude.to_string())
@@ -67,13 +87,24 @@ pub async fn location_set(
             latitude: Some(latitude),
             longitude: Some(longitude),
         })
+    } else {
+        unreachable!()
     }
 }
 
 /// Clears any simulated GPS location and restores real GPS.
 pub async fn location_clear(udid: Option<&str>) -> IdtResult<LocationResult> {
-    if is_ios_17_or_newer(udid).await {
-        let mut tunnel = open_rsd_tunnel(udid).await?;
+    location_clear_on(RsdTarget::Usb(udid)).await
+}
+
+/// Same as `location_clear`, over an explicit USB or wireless `RsdTarget`.
+pub async fn location_clear_on(target: RsdTarget<'_>) -> IdtResult<LocationResult> {
+    let use_rsd = match target {
+        RsdTarget::Remote(_) => true,
+        RsdTarget::Usb(udid) => is_ios_17_or_newer(udid).await,
+    };
+    if use_rsd {
+        let mut tunnel = open_rsd_tunnel_for(target).await?;
         let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
         dvt.read_message(0).await?;
         let mut loc = LocationSimulationClient::new(&mut dvt).await?;
@@ -83,7 +114,7 @@ pub async fn location_clear(udid: Option<&str>) -> IdtResult<LocationResult> {
             latitude: None,
             longitude: None,
         })
-    } else {
+    } else if let RsdTarget::Usb(udid) = target {
         let (provider, _) = provider_for(udid).await?;
         let mut svc = LocationSimulationService::connect(&provider).await?;
         svc.clear().await?;
@@ -92,5 +123,7 @@ pub async fn location_clear(udid: Option<&str>) -> IdtResult<LocationResult> {
             latitude: None,
             longitude: None,
         })
+    } else {
+        unreachable!()
     }
 }

@@ -5,7 +5,7 @@ use idevice::ReadWrite;
 use serde::Serialize;
 
 use crate::error::{IdtError, IdtResult};
-use crate::tunnel::open_rsd_tunnel;
+use crate::tunnel::{open_rsd_tunnel_for, RsdTarget};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JitResult {
@@ -43,7 +43,12 @@ async fn attach_and_detach(
 /// Launches an app suspended via DVT ProcessControl, attaches debugproxy, and detaches to enable JIT.
 /// Requires Developer Mode enabled and DDI mounted on iOS 17+.
 pub async fn jit_enable_app(udid: Option<&str>, bundle_id: &str) -> IdtResult<JitResult> {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
+    jit_enable_app_on(RsdTarget::Usb(udid), bundle_id).await
+}
+
+/// Same as `jit_enable_app`, over an explicit USB or wireless `RsdTarget`.
+pub async fn jit_enable_app_on(target: RsdTarget<'_>, bundle_id: &str) -> IdtResult<JitResult> {
+    let mut tunnel = open_rsd_tunnel_for(target).await?;
     let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
     dvt.read_message(0).await?;
 
@@ -66,7 +71,12 @@ pub async fn jit_enable_app(udid: Option<&str>, bundle_id: &str) -> IdtResult<Ji
 
 /// Attaches debugproxy to an already running PID and immediately detaches to enable JIT.
 pub async fn jit_enable_pid(udid: Option<&str>, pid: u64) -> IdtResult<JitResult> {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
+    jit_enable_pid_on(RsdTarget::Usb(udid), pid).await
+}
+
+/// Same as `jit_enable_pid`, over an explicit USB or wireless `RsdTarget`.
+pub async fn jit_enable_pid_on(target: RsdTarget<'_>, pid: u64) -> IdtResult<JitResult> {
+    let mut tunnel = open_rsd_tunnel_for(target).await?;
     let mut debug: DebugProxyClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
     let (attach_response, detach_response) = attach_and_detach(&mut debug, pid).await?;
     Ok(JitResult {

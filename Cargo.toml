@@ -1,6 +1,6 @@
 [package]
 name = "idevice-tools"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "iOS/iPadOS device management library (C ABI) and CLI for jailbroken iOS"
@@ -17,6 +17,8 @@ path = "src/bin/idevice-tools.rs"
 [dependencies]
 idevice = { version = "0.1.68", default-features = false, features = [
     "ring",
+    "tcp",
+    "heartbeat",
     "usbmuxd",
     "pair",
     "diagnostics_relay",

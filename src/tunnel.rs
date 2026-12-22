@@ -27,9 +27,141 @@ impl RsdTunnel {
     }
 }
 
+pub const DEFAULT_REMOTE_PAIRING_PORT: u16 = 49152;
+pub const DEFAULT_REMOTE_HOSTNAME: &str = "idevice-tools";
+
+#[derive(Debug, Clone, Copy)]
+pub struct RemoteTarget<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub pairing_file: &'a str,
+    pub hostname: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum RsdTarget<'a> {
+    Usb(Option<&'a str>),
+    Remote(RemoteTarget<'a>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RsdUri {
+    pub host: String,
+    pub port: u16,
+    pub pairing_file: String,
+    pub hostname: String,
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parses a wireless CoreDevice RSD URI:
+/// `rsd://<host>[:<port>]?pairing=<path>[&hostname=<name>]`
+/// Defaults to port `49152` and hostname `idevice-tools`.
+pub fn parse_rsd_uri(raw: &str) -> IdtResult<Option<RsdUri>> {
+    let Some(rest) = raw.strip_prefix("rsd://") else {
+        return Ok(None);
+    };
+    let (host_port, query_part) = rest.split_once('?').ok_or_else(|| {
+        IdtError::InvalidArg("rsd:// target requires ?pairing=<path_to_rp_pairing_file>".into())
+    })?;
+
+    let mut pairing_file: Option<String> = None;
+    let mut hostname = DEFAULT_REMOTE_HOSTNAME.to_string();
+    for pair in query_part.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let decoded = percent_decode(v);
+            match k {
+                "pairing" | "pairing_file" if !decoded.is_empty() => pairing_file = Some(decoded),
+                "hostname" if !decoded.is_empty() => hostname = decoded,
+                _ => {}
+            }
+        }
+    }
+    let pairing_file = pairing_file.ok_or_else(|| {
+        IdtError::InvalidArg("rsd:// target missing pairing=<path> query parameter".into())
+    })?;
+
+    let trimmed = host_port.trim();
+    if trimmed.is_empty() {
+        return Err(IdtError::InvalidArg("empty host in rsd:// target".into()));
+    }
+
+    let (host, port) = if let Some(inner) = trimmed.strip_prefix('[') {
+        let (inside, after) = inner
+            .split_once(']')
+            .ok_or_else(|| IdtError::InvalidArg("unclosed '[' in IPv6 host".into()))?;
+        let port = if let Some(pstr) = after.strip_prefix(':') {
+            pstr.parse::<u16>()
+                .map_err(|_| IdtError::InvalidArg(format!("invalid port: {pstr}")))?
+        } else {
+            DEFAULT_REMOTE_PAIRING_PORT
+        };
+        (inside.to_string(), port)
+    } else if let Some((h, pstr)) = trimmed.rsplit_once(':') {
+        if !h.contains(':') {
+            let port = pstr
+                .parse::<u16>()
+                .map_err(|_| IdtError::InvalidArg(format!("invalid port: {pstr}")))?;
+            (h.to_string(), port)
+        } else {
+            (trimmed.to_string(), DEFAULT_REMOTE_PAIRING_PORT)
+        }
+    } else {
+        (trimmed.to_string(), DEFAULT_REMOTE_PAIRING_PORT)
+    };
+
+    Ok(Some(RsdUri {
+        host,
+        port,
+        pairing_file,
+        hostname,
+    }))
+}
+
+/// Opens a pure-userspace CoreDevice RSD tunnel over either USB (`usbmuxd` + `CoreDeviceProxy`)
+/// or TCP/IP (`remote_pairing` + TLS-PSK over Wi-Fi LAN / Tailscale).
+pub async fn open_rsd_tunnel_for(target: RsdTarget<'_>) -> IdtResult<RsdTunnel> {
+    match target {
+        RsdTarget::Usb(udid) => open_rsd_tunnel(udid).await,
+        RsdTarget::Remote(rt) => {
+            open_rsd_tunnel_remote(rt.host, rt.port, rt.pairing_file, rt.hostname).await
+        }
+    }
+}
+
 /// Opens a pure-userspace CoreDeviceProxy TCP/IPv6 tunnel and performs the RSD handshake.
+/// If `udid` is an `rsd://<host>[:<port>]?pairing=<path>` URI, connects wirelessly via `remote_pairing`.
 /// Works on iOS 17+ without requiring a host kernel utun interface.
 pub async fn open_rsd_tunnel(udid: Option<&str>) -> IdtResult<RsdTunnel> {
+    if let Some(raw) = udid {
+        if let Some(uri) = parse_rsd_uri(raw)? {
+            return open_rsd_tunnel_remote(
+                &uri.host,
+                uri.port,
+                &uri.pairing_file,
+                &uri.hostname,
+            )
+            .await;
+        }
+    }
     let (provider, _) = provider_for(udid).await?;
     let proxy = CoreDeviceProxy::connect(&provider).await?;
     let rsd_port = proxy.tunnel_info().server_rsd_port;
@@ -210,4 +342,45 @@ pub async fn ddi_unmount(udid: Option<&str>, mount_path: &str) -> IdtResult<()> 
     let mut mounter = ImageMounter::connect(&provider).await?;
     mounter.unmount_image(mount_path).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rsd_ipv4_default_port() {
+        let u = parse_rsd_uri("rsd://192.168.2.32?pairing=/tmp/rp.plist")
+            .unwrap()
+            .unwrap();
+        assert_eq!(u.host, "192.168.2.32");
+        assert_eq!(u.port, DEFAULT_REMOTE_PAIRING_PORT);
+        assert_eq!(u.pairing_file, "/tmp/rp.plist");
+        assert_eq!(u.hostname, DEFAULT_REMOTE_HOSTNAME);
+    }
+
+    #[test]
+    fn parses_rsd_custom_port_and_hostname() {
+        let u = parse_rsd_uri("rsd://100.64.0.9:51234?pairing=/tmp/a%20b.plist&hostname=myhost")
+            .unwrap()
+            .unwrap();
+        assert_eq!(u.host, "100.64.0.9");
+        assert_eq!(u.port, 51234);
+        assert_eq!(u.pairing_file, "/tmp/a b.plist");
+        assert_eq!(u.hostname, "myhost");
+    }
+
+    #[test]
+    fn parses_rsd_ipv6() {
+        let u = parse_rsd_uri("rsd://[fd7a:115c:a1e0::1]:49152?pairing=/tmp/rp.plist")
+            .unwrap()
+            .unwrap();
+        assert_eq!(u.host, "fd7a:115c:a1e0::1");
+        assert_eq!(u.port, 49152);
+    }
+
+    #[test]
+    fn non_rsd_udid_returns_none() {
+        assert!(parse_rsd_uri("00008130-0011223344556677").unwrap().is_none());
+    }
 }

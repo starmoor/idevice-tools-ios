@@ -6,7 +6,7 @@ use idevice::ReadWrite;
 use serde::Serialize;
 
 use crate::error::IdtResult;
-use crate::tunnel::open_rsd_tunnel;
+use crate::tunnel::{open_rsd_tunnel_for, RsdTarget};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessEntry {
@@ -31,7 +31,12 @@ pub struct SysmonSnapshot {
 
 /// Lists running processes on the target device via DVT DeviceInfo over RSD.
 pub async fn ps_list(udid: Option<&str>) -> IdtResult<Vec<ProcessEntry>> {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
+    ps_list_on(RsdTarget::Usb(udid)).await
+}
+
+/// Same as `ps_list`, over an explicit USB or wireless `RsdTarget`.
+pub async fn ps_list_on(target: RsdTarget<'_>) -> IdtResult<Vec<ProcessEntry>> {
+    let mut tunnel = open_rsd_tunnel_for(target).await?;
     let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
     dvt.read_message(0).await?;
     let mut info = DeviceInfoClient::new(&mut dvt).await?;
@@ -53,7 +58,16 @@ pub async fn ps_launch(
     bundle_id: &str,
     kill_existing: bool,
 ) -> IdtResult<LaunchResult> {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
+    ps_launch_on(RsdTarget::Usb(udid), bundle_id, kill_existing).await
+}
+
+/// Same as `ps_launch`, over an explicit USB or wireless `RsdTarget`.
+pub async fn ps_launch_on(
+    target: RsdTarget<'_>,
+    bundle_id: &str,
+    kill_existing: bool,
+) -> IdtResult<LaunchResult> {
+    let mut tunnel = open_rsd_tunnel_for(target).await?;
     let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
     dvt.read_message(0).await?;
     let mut pc = ProcessControlClient::new(&mut dvt).await?;
@@ -68,7 +82,12 @@ pub async fn ps_launch(
 
 /// Kills a running process by PID via DVT ProcessControl over RSD.
 pub async fn ps_kill(udid: Option<&str>, pid: u64) -> IdtResult<()> {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
+    ps_kill_on(RsdTarget::Usb(udid), pid).await
+}
+
+/// Same as `ps_kill`, over an explicit USB or wireless `RsdTarget`.
+pub async fn ps_kill_on(target: RsdTarget<'_>, pid: u64) -> IdtResult<()> {
+    let mut tunnel = open_rsd_tunnel_for(target).await?;
     let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
     dvt.read_message(0).await?;
     let mut pc = ProcessControlClient::new(&mut dvt).await?;
@@ -82,7 +101,16 @@ pub async fn sysmon_sample(
     interval_ms: u32,
     count: usize,
 ) -> IdtResult<Vec<SysmonSnapshot>> {
-    let mut tunnel = open_rsd_tunnel(udid).await?;
+    sysmon_sample_on(RsdTarget::Usb(udid), interval_ms, count).await
+}
+
+/// Same as `sysmon_sample`, over an explicit USB or wireless `RsdTarget`.
+pub async fn sysmon_sample_on(
+    target: RsdTarget<'_>,
+    interval_ms: u32,
+    count: usize,
+) -> IdtResult<Vec<SysmonSnapshot>> {
+    let mut tunnel = open_rsd_tunnel_for(target).await?;
     let mut dvt: RemoteServerClient<Box<dyn ReadWrite>> = tunnel.connect().await?;
     dvt.read_message(0).await?;
 
