@@ -382,7 +382,7 @@ pub(crate) enum RemoteCmd {
         #[arg(long, default_value_t = 1)]
         display_id: i64,
         /// Stop automatically after N seconds (0 = stream until Ctrl-C)
-        #[arg(short = 't', long, default_value_t = 5)]
+        #[arg(short = 's', long, default_value_t = 5)]
         seconds: u64,
     },
     /// Pair with an iOS/iPadOS device over USB to create a remote_pairing file for Wi-Fi/Tailscale
@@ -406,7 +406,7 @@ pub(crate) enum RemoteCmd {
         #[arg(long, default_value_t = 1)]
         display_id: i64,
         /// Stop automatically after N seconds (0 = stream until Ctrl-C)
-        #[arg(short = 't', long, default_value_t = 5)]
+        #[arg(short = 's', long, default_value_t = 5)]
         seconds: u64,
     },
     /// Send a synthetic HID tap (requires active displayservice stream)

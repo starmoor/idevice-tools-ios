@@ -10,7 +10,7 @@ use idevicetools::tunnel::{
     RemoteTarget, RsdTarget, DEFAULT_REMOTE_HOSTNAME, DEFAULT_REMOTE_PAIRING_PORT,
 };
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, RemoteCmd, WifiCmd};
 
 #[tokio::main]
 async fn main() {
@@ -38,8 +38,30 @@ async fn main() {
             | Command::Screenshot { .. }
     );
 
+    // Local store, LAN discovery, and USB-only pairing/recovery commands should
+    // not trigger global --host/--target wireless URI resolution.
+    let skip_wireless_target = matches!(
+        cli.cmd,
+        Command::Devices { .. }
+            | Command::Discover { .. }
+            | Command::Pair
+            | Command::Unpair
+            | Command::Recovery { .. }
+            | Command::Wifi {
+                action: WifiCmd::Setup { .. }
+                    | WifiCmd::List
+                    | WifiCmd::SetHost { .. }
+                    | WifiCmd::Forget { .. }
+            }
+            | Command::Remote {
+                action: RemoteCmd::PairUsb { .. } | RemoteCmd::DisplayStreamRemote { .. }
+            }
+    );
+
     // Resolve saved wireless device record when --target or --host is provided.
-    let saved_rec = if let Some(ref t) = cli.target {
+    let saved_rec = if skip_wireless_target {
+        None
+    } else if let Some(ref t) = cli.target {
         match find_wireless_device(t) {
             Ok(Some(rec)) => Some(rec),
             Ok(None) => {
@@ -59,10 +81,13 @@ async fn main() {
         None
     };
 
-    let mut resolved_host: Option<String> = cli
-        .host
-        .clone()
-        .or_else(|| saved_rec.as_ref().and_then(|r| r.host.clone()));
+    let mut resolved_host: Option<String> = if skip_wireless_target {
+        None
+    } else {
+        cli.host
+            .clone()
+            .or_else(|| saved_rec.as_ref().and_then(|r| r.host.clone()))
+    };
     let mut resolved_port: u16 = cli
         .port
         .or_else(|| saved_rec.as_ref().map(|r| r.rsd_port))
@@ -74,7 +99,7 @@ async fn main() {
         .unwrap_or_else(|| DEFAULT_REMOTE_HOSTNAME.to_string());
 
     // If --target was given without a saved host IP, try quick LAN mDNS discovery to resolve it.
-    if resolved_host.is_none() && saved_rec.is_some() {
+    if !skip_wireless_target && resolved_host.is_none() && saved_rec.is_some() {
         let rec = saved_rec.as_ref().unwrap();
         if let Ok(lan) = discover_lan_devices(None, 1500).await {
             let want_proto = if is_rsd_cmd {
@@ -82,17 +107,20 @@ async fn main() {
             } else {
                 "lockdown"
             };
-            let matched = lan.iter().find(|d| {
-                d.protocol == want_proto
-                    && (rec
-                        .device_name
-                        .as_deref()
-                        .is_some_and(|n| d.name.eq_ignore_ascii_case(n))
-                        || rec
-                            .alias
-                            .as_deref()
-                            .is_some_and(|a| d.name.eq_ignore_ascii_case(a)))
-            });
+            let matches_rec = |d: &idevicetools::discover::LanDevice| {
+                let host = d.hostname.as_deref().unwrap_or("");
+                let host_base = host.trim_end_matches('.').trim_end_matches(".local");
+                let check = |needle: &str| {
+                    d.name.eq_ignore_ascii_case(needle)
+                        || (!host_base.is_empty() && host_base.eq_ignore_ascii_case(needle))
+                        || (!host.is_empty() && host.eq_ignore_ascii_case(needle))
+                };
+                rec.device_name.as_deref().is_some_and(check)
+                    || rec.alias.as_deref().is_some_and(check)
+            };
+            let matched = lan
+                .iter()
+                .find(|d| d.protocol == want_proto && matches_rec(d));
             if let Some(m) = matched {
                 resolved_host = m.ipv4.clone().or_else(|| m.ipv6.clone());
                 if cli.port.is_none() && m.port != 0 && is_rsd_cmd {

@@ -119,15 +119,37 @@ pub(crate) async fn run_rsd_and_recovery(
                 } else {
                     Some(std::time::Duration::from_secs(seconds))
                 };
-                let stats = display_stream_hevc(udid, display_id, max_dur, |chunk| {
-                    if let Some(ref mut f) = file {
-                        if f.write_all(chunk).is_err() {
-                            return false;
-                        }
+                let stats = match rsd_target {
+                    RsdTarget::Usb(u) => {
+                        display_stream_hevc(u, display_id, max_dur, |chunk| {
+                            if let Some(ref mut f) = file {
+                                if f.write_all(chunk).is_err() {
+                                    return false;
+                                }
+                            }
+                            true
+                        })
+                        .await?
                     }
-                    true
-                })
-                .await?;
+                    RsdTarget::Remote(r) => {
+                        display_stream_hevc_remote(
+                            r.host,
+                            r.port,
+                            r.pairing_file,
+                            display_id,
+                            max_dur,
+                            |chunk| {
+                                if let Some(ref mut f) = file {
+                                    if f.write_all(chunk).is_err() {
+                                        return false;
+                                    }
+                                }
+                                true
+                            },
+                        )
+                        .await?
+                    }
+                };
                 if json {
                     println!("{}", serde_json::to_string_pretty(&stats)?);
                 } else {
