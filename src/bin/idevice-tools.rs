@@ -7,7 +7,7 @@ use idevicetools::conn::{
 };
 use idevicetools::crash::{crash_flush, crash_ls, crash_pull, crash_rm};
 use idevicetools::devmode::{devmode_status, run_devmode_action, DevModeAction};
-use idevicetools::discover::discover_lan_devices;
+use idevicetools::discover::{discover_lan_devices, discover_lan_devices_with_backend, DiscoverBackend};
 use idevicetools::forward::forward_port;
 use idevicetools::fs::{fs_ls, fs_mkdir, fs_pull, fs_push, fs_rename, fs_rm, fs_stat, FsScope};
 use idevicetools::inspect::{
@@ -82,12 +82,18 @@ enum Command {
         /// LAN scan timeout in milliseconds (used with --lan)
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
+        /// Discovery backend: auto, dnssd, or udp (defaults to IDEVICE_TOOLS_DISCOVER_BACKEND or auto)
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// Discover Apple devices on the local network via mDNS/Bonjour (no usbmuxd required)
     Discover {
         /// Scan timeout in milliseconds
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
+        /// Discovery backend: auto, dnssd, or udp (defaults to IDEVICE_TOOLS_DISCOVER_BACKEND or auto)
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// Pair with target device (triggers Trust prompt if needed)
     Pair,
@@ -677,14 +683,18 @@ async fn main() {
 
     let res: Result<(), Box<dyn std::error::Error>> = async {
         match cli.cmd {
-            Command::Devices { lan, timeout_ms } => {
+            Command::Devices { lan, timeout_ms, backend } => {
                 let devs = if lan {
                     list_devices().await.unwrap_or_default()
                 } else {
                     list_devices().await?
                 };
                 if lan {
-                    let lan_devs = discover_lan_devices(None, timeout_ms).await?;
+                    let be = match backend.as_deref() {
+                        Some(raw) => DiscoverBackend::from_str_name(raw)?,
+                        None => DiscoverBackend::from_env(),
+                    };
+                    let lan_devs = discover_lan_devices_with_backend(None, timeout_ms, be).await?;
                     if cli.json {
                         let combined = serde_json::json!({
                             "usbmuxd": devs,
@@ -739,8 +749,12 @@ async fn main() {
                     }
                 }
             }
-            Command::Discover { timeout_ms } => {
-                let lan_devs = discover_lan_devices(None, timeout_ms).await?;
+            Command::Discover { timeout_ms, backend } => {
+                let be = match backend.as_deref() {
+                    Some(raw) => DiscoverBackend::from_str_name(raw)?,
+                    None => DiscoverBackend::from_env(),
+                };
+                let lan_devs = discover_lan_devices_with_backend(None, timeout_ms, be).await?;
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&lan_devs)?);
                 } else if lan_devs.is_empty() {
