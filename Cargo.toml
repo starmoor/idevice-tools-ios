@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "idevice-tools"
-path = "src/bin/idevice-tools.rs"
+path = "src/bin/idevice-tools/main.rs"
 
 [dependencies]
 idevice = { version = "0.1.68", default-features = false, features = [

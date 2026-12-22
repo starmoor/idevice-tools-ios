@@ -63,7 +63,7 @@ Section: Development
 Depends: ldid, usbmuxd
 Description: iOS/iPadOS device management library (C ABI) and CLI for jailbroken iOS
  Inspect, manage files (AFC/House Arrest), install apps, stream syslog, and
- control another iPhone or iPad over USB from a jailbroken iOS host.
+ control another iPhone or iPad over USB or Wi-Fi/Tailscale from a jailbroken iOS host.
  Ships both the idevice-tools CLI and libidevicetools.a + idt/idevice_tools.h.
 EOF
 
