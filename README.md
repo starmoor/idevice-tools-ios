@@ -2,7 +2,7 @@
 
 # idevice-tools-ios
 
-不用电脑，直接用一台越狱 iPhone 通过 USB 或 Wi-Fi / Tailscale 管理、验机和调试另一台 iPhone 或 iPad。同时提供 `idevice-tools` 命令行工具、静态库 `libidevicetools.a` 与 [idevice_tools.h](include/idt/idevice_tools.h)，方便直接嵌入 Swift / Objective-C / C 工程。
+不用电脑，直接用一台 iPhone 通过 USB 或 Wi-Fi / 隧道 管理、验机和调试另一台 iPhone 或 iPad。同时提供 `idevice-tools` 命令行工具、静态库 `libidevicetools.a` 与 [idevice_tools.h](include/idt/idevice_tools.h)，方便直接嵌入 Swift / Objective-C / C 工程。
 
 ## 核心能力
 
